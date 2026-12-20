@@ -1,87 +1,82 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { expect } from '@playwright/test';
+const { expect } = require('@playwright/test');
 
-export const BASE_URL = 'http://127.0.0.1:5173';
-export const PASSWORD = 'Password123!';
-const SHOT_DIR = path.resolve('docs/screenshots');
+const API_BASE = process.env.E2E_API_URL || 'http://localhost:5000/api';
 
-export function ensureScreenshotDir() {
-  fs.mkdirSync(SHOT_DIR, { recursive: true });
+function uniqueTag(prefix = 'e2e') {
+  const rand = Math.floor(Math.random() * 9000 + 1000);
+  return `${prefix}_${Date.now().toString(36).slice(-5)}_${rand}`.slice(0, 22);
 }
 
-export const screenshotPath = (name) => path.join(SHOT_DIR, name);
-
-const isLocal = (url) => url.startsWith(BASE_URL) || url.startsWith('http://localhost:5173');
-
-/**
- * Fail the run on console errors, uncaught page errors, aborted local requests and any
- * local HTTP response >= 400. Navigation-cancelled requests (ERR_ABORTED) are ignored:
- * they are expected whenever the SPA changes route while a query is in flight.
- */
-export function monitorPage(page, label) {
-  const errors = [];
-
-  page.on('console', (message) => {
-    if (message.type() === 'error') {
-      errors.push(`[${label}] console error: ${message.text()}`);
-    }
-  });
-
-  page.on('pageerror', (error) => {
-    errors.push(`[${label}] page error: ${error.message}`);
-  });
-
-  page.on('requestfailed', (request) => {
-    if (!isLocal(request.url())) return;
-    const failure = request.failure()?.errorText || 'unknown failure';
-    if (failure.includes('ERR_ABORTED')) return;
-    errors.push(`[${label}] request failed: ${request.method()} ${request.url()} (${failure})`);
-  });
-
-  page.on('response', (response) => {
-    if (!isLocal(response.url())) return;
-    if (response.status() >= 400) {
-      errors.push(
-        `[${label}] HTTP ${response.status()}: ${response.request().method()} ${response.url()}`,
-      );
-    }
-  });
-
-  return errors;
+async function expectNoLocalStorageToken(page) {
+  const tokenKeys = await page.evaluate(() =>
+    Object.keys(window.localStorage).filter((k) => /token|jwt|auth/i.test(k))
+  );
+  expect(tokenKeys).toEqual([]);
 }
 
-export async function openPage(
-  browser,
-  { viewport = { width: 1440, height: 900 }, label = 'page', as = 'alice' } = {},
-) {
-  const storageState = as ? path.resolve('e2e/.auth', `${as}.json`) : undefined;
-  const context = await browser.newContext({
-    baseURL: BASE_URL,
-    viewport,
-    colorScheme: 'light',
-    storageState,
-  });
-  const page = await context.newPage();
-  const errors = monitorPage(page, label);
-  if (storageState) {
-    await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible();
-    await expect(page.locator('article').first()).toBeVisible();
-  }
-  return { context, page, errors };
+async function registerViaUI(page, { username, email, password = 'Password123!' }) {
+  await page.goto('/register');
+  await page.getByPlaceholder('Email *').fill(email);
+  await page.getByPlaceholder('Username *').fill(username);
+  await page.getByPlaceholder('Password *').fill(password);
+  await page.getByRole('button', { name: /sign up|create account|continue/i }).last().click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible();
 }
 
-export function expectClean(errors) {
-  expect(errors, `Browser errors captured:\n${errors.join('\n')}`).toEqual([]);
-}
-
-export async function login(page, username) {
+async function loginViaUI(page, { identifier, password = 'Password123!' }) {
   await page.goto('/login');
-  await expect(page.getByRole('heading', { name: 'Log in to Threadit' })).toBeVisible();
-  await page.getByLabel('Username or email').fill(username);
-  await page.getByLabel('Password', { exact: true }).fill(PASSWORD);
-  await page.getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Home' })).toBeVisible();
-  await expect(page.locator('article').first()).toBeVisible();
+  await page.getByPlaceholder('Email or username *').fill(identifier);
+  await page.getByPlaceholder('Password *').fill(password);
+  await page.getByRole('button', { name: /log in/i }).last().click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible();
 }
+
+async function logoutViaUI(page) {
+  await page.getByRole('button', { name: 'Open user menu' }).click();
+  await page.getByRole('menuitem', { name: /log out/i }).or(page.getByRole('button', { name: /log out/i })).first().click();
+  await expect(page.getByRole('button', { name: /log in/i }).first()).toBeVisible();
+}
+
+async function registerViaApi(request, username, password = 'Password123!') {
+  const email = `${username}@e2e.local`;
+  const res = await request.post(`${API_BASE}/auth/register`, {
+    data: { username, email, password, displayName: username },
+  });
+  expect(res.status()).toBe(201);
+  const body = await res.json();
+  return { user: body.user, token: body.token, email, password };
+}
+
+async function createCommunityViaApi(request, token, name, description = 'Playwright E2E community') {
+  const res = await request.post(`${API_BASE}/communities`, {
+    headers: { Authorization: `Bearer ${token}` },
+    multipart: { name, description },
+  });
+  expect(res.status()).toBe(201);
+  const body = await res.json();
+  return body.community;
+}
+
+async function createPostViaApi(request, token, communityName, payload) {
+  const res = await request.post(`${API_BASE}/communities/${encodeURIComponent(communityName)}/posts`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: payload,
+  });
+  expect(res.status()).toBe(201);
+  const body = await res.json();
+  return body.post;
+}
+
+module.exports = {
+  API_BASE,
+  uniqueTag,
+  expectNoLocalStorageToken,
+  registerViaUI,
+  loginViaUI,
+  logoutViaUI,
+  registerViaApi,
+  createCommunityViaApi,
+  createPostViaApi,
+};

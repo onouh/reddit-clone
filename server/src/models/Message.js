@@ -1,19 +1,63 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
 const messageSchema = new mongoose.Schema(
   {
-    conversationId: {
+    conversation: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Conversation',
       required: true,
+      index: true,
     },
-    senderId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    content: { type: String, required: true, trim: true, maxlength: 4000 },
-    readBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    sender: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    body: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 2000,
+    },
+    imageFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    readBy: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
   },
-  { timestamps: true, toJSON: { virtuals: true } },
+  {
+    timestamps: true,
+    toJSON: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-messageSchema.index({ conversationId: 1, createdAt: -1 });
+messageSchema.pre('validate', function ensureBodyOrImage(next) {
+  const hasBody = typeof this.body === 'string' && this.body.trim().length > 0;
+  const hasImage = Boolean(this.imageFileId);
+  if (!hasBody && !hasImage) {
+    this.invalidate('body', 'Message must include text or an image.');
+  }
+  next();
+});
 
-export const Message = mongoose.model('Message', messageSchema);
+messageSchema.index({ conversation: 1, createdAt: -1 });
+
+module.exports = mongoose.models.Message || mongoose.model('Message', messageSchema);
