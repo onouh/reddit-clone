@@ -1,0 +1,23 @@
+{
+  "name": "anti-reddit-clone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Full-stack MERN Reddit Clone with ACID voting, GridFS media, multi-provider AI, Socket.IO 1:1 & group chat, notifications, and moderation",
+  "scripts": {
+    "dev": "node -e \"const { spawn } = require('child_process'); const opts = { stdio: 'inherit', shell: true }; const s = spawn('npm', ['--prefix', 'server', 'run', 'dev'], opts); const c = spawn('npm', ['--prefix', 'client', 'run', 'dev'], opts); const stop = () => { s.kill(); c.kill(); process.exit(); }; process.on('SIGINT', stop); process.on('SIGTERM', stop);\"",
+    "build": "npm --prefix server install && npm --prefix client install && npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "seed": "npm --prefix server run seed",
+    "lint": "node -e \"const { execSync } = require('child_process'); const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'; execSync(npm + ' --prefix server run lint', { stdio: 'inherit' }); execSync(npm + ' --prefix client run lint', { stdio: 'inherit' });\"",
+    "schema:svg": "node scripts/render-schema.mjs",
+    "test": "npm --prefix server test",
+    "test:concurrency": "npm --prefix server run test:concurrency",
+    "test:e2e": "npx playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
