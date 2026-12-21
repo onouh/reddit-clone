@@ -304,6 +304,69 @@ test('Full E2E: Auth Cookie Rotation, Bans, Link/Flair/Save, Reports/AI Mod-Assi
     assert.ok(!/expires=/i.test(aliceLoginCookie));
     alice.token = aliceLogin.body.token;
 
+    // Exercise a fresh, mixed-case community with no seeded votes.
+    const fsar = '/api/communities/fsar';
+    const owner = 'Bearer ' + alice.token;
+    const member = 'Bearer ' + bob.token;
+    const created = await request(app).post('/api/communities').set('Authorization', owner)
+      .send({ name: 'FsAr' }).expect(201);
+    const communityId = created.body.community.id;
+    const left = await request(app).delete(fsar + '/join').set('Authorization', owner).expect(200);
+    assert.equal(left.body.memberCount, 0);
+    assert.equal(left.body.isMember, false);
+    assert.equal(left.body.isModerator, true);
+    await request(app).patch(fsar + '/settings').set('Authorization', owner)
+      .send({ description: 'Still moderating' }).expect(200);
+    await request(app).post(fsar + '/join').set('Authorization', member).expect(200);
+    // A missing moderator reference must not break the directory.
+    await Community.updateOne({ _id: communityId }, { $push: { moderators: null } });
+    await request(app).get('/api/communities').set('Authorization', member).expect(200);
+    await Community.updateOne({ _id: communityId }, { $push: { moderators: bob.user.id } });
+    const modLeft = await request(app).delete(fsar + '/leave').set('Authorization', member).expect(200);
+    assert.equal(modLeft.body.isModerator, true);
+    await request(app).patch(fsar + '/settings').set('Authorization', member)
+      .send({ description: 'Also still moderating' }).expect(200);
+    const published = await request(app).post(fsar + '/posts').set('Authorization', member)
+      .send({ title: 'Vote test', type: 'text', body: 'First post' }).expect(201);
+    const targetId = published.body.post.id;
+    for (const value of [1, -1, 0, 1]) {
+      await request(app).post('/api/votes').set('Authorization', owner)
+        .send({ targetId, targetType: 'Post', value }).expect(200);
+      const feed = await request(app).get(fsar + '/posts').set('Authorization', owner).expect(200);
+      assert.equal(feed.body.items[0].userVote, value);
+      assert.equal(feed.body.items[0].score, value);
+    }
+    const voterSocket = await connectClient(alice.token);
+    const observerSocket = await connectClient(bob.token);
+    const nextUpdate = (socket) => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Missing live vote update')), 5000);
+      socket.once('vote:updated', (update) => {
+        clearTimeout(timeout);
+        resolve(update);
+      });
+    });
+    const flip = () => request(app).post('/api/votes').set('Authorization', owner)
+      .send({ targetId, targetType: 'Post', value: -1, mode: 'set' }).expect(200);
+    const [personal, publicScore, first, second] = await Promise.all([
+      nextUpdate(voterSocket), nextUpdate(observerSocket), flip(), flip(),
+    ]);
+    assert.equal(personal.userVote, -1);
+    assert.equal(publicScore.score, -1);
+    assert.equal(publicScore.targetId, targetId);
+    assert.equal(publicScore.userVote, undefined);
+    assert.equal(first.body.voteVersion, publicScore.voteVersion);
+    assert.equal(second.body.voteVersion, publicScore.voteVersion);
+    assert.equal(first.body.delta + second.body.delta, -2);
+    voterSocket.disconnect();
+    observerSocket.disconnect();
+    // Even the current owner cannot delete the community or its content.
+    await request(app).delete(fsar).set('Authorization', owner).expect(404);
+    const intact = await request(app).get(fsar).expect(200);
+    assert.equal(intact.body.community.creator._id, alice.user.id);
+    assert.equal(intact.body.community.memberCount, 0);
+    assert.equal(intact.body.community.postCount, 1);
+    assert.equal(await Vote.countDocuments({ targetId }), 1);
+
     // Create community + update rules & flairs
     const commRes = await request(app)
       .post('/api/communities')

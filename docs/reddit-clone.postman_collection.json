@@ -304,7 +304,7 @@
           "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
           "request": {
             "method": "POST",
-            "description": "Cast (+1/-1), flip (+2/-2 delta), or remove (0) a vote inside an ACID snapshot transaction.",
+            "description": "Set a vote (+1/-1) or clear it (0). Repeating a value returns 200 with zero delta and leaves the score unchanged.",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "body": { "mode": "raw", "raw": "{\n  \"targetType\": \"Post\",\n  \"targetId\": \"{{postId}}\",\n  \"value\": 1\n}" },
             "url": "{{baseUrl}}/votes"

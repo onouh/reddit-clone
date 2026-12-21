@@ -187,6 +187,7 @@ export function AuthProvider({ children }) {
 
   const clearSession = useCallback(() => {
     sessionVersionRef.current += 1;
+    setLoading(false);
     clearTabSession();
     clearAccessToken();
     setToken(null);
@@ -404,25 +405,7 @@ export function AuthProvider({ children }) {
       const commName = normalizeName(
         typeof community === 'string' ? community : community.name,
       );
-      if (commName && moderatedCommunities.has(commName)) return true;
-      const uid = String(user._id || user.id || '');
-      if (!uid) return false;
-      if (community.isModerator) return true;
-      if (community.creator) {
-        const creatorId =
-          typeof community.creator === 'object'
-            ? String(community.creator._id || community.creator.id || '')
-            : String(community.creator);
-        if (creatorId === uid) return true;
-      }
-      if (Array.isArray(community.moderators)) {
-        return community.moderators.some((mod) => {
-          const modId =
-            typeof mod === 'object' ? String(mod._id || mod.id || '') : String(mod);
-          return modId === uid;
-        });
-      }
-      return false;
+      return moderatedCommunities.has(commName);
     },
     [user, moderatedCommunities],
   );
@@ -480,8 +463,8 @@ export function AuthProvider({ children }) {
       if (!lower) return { joined: false };
 
       const currentlyJoined = joinedCommunities.has(lower);
-      const prevEntry = joinedCommunityList.find((c) => normalizeName(c.name) === lower) || null;
       const version = sessionVersionRef.current;
+      const prevEntry = joinedCommunityList.find((c) => normalizeName(c.name) === lower) || null;
 
       // Optimistic update for both membership set and sidebar community list
       setJoinedCommunities((prev) => {
@@ -496,7 +479,7 @@ export function AuthProvider({ children }) {
           prev.filter((c) => normalizeName(c.name) !== lower),
         );
       } else {
-        addJoinedCommunity(communityMeta?.name ? communityMeta : { ...communityMeta, name }, {
+        addJoinedCommunity({ ...communityMeta, name, isModerator: moderatedCommunities.has(lower) }, {
           bumpRevision: false,
         });
       }
@@ -524,7 +507,7 @@ export function AuthProvider({ children }) {
                     : {}),
                 }
               : { name };
-        addJoinedCommunity(serverCommunity, { bumpRevision: true });
+        addJoinedCommunity({ ...serverCommunity, isModerator: moderatedCommunities.has(lower) });
         return { joined: true, ...res };
       } catch (err) {
         if (version === sessionVersionRef.current) {
@@ -547,7 +530,7 @@ export function AuthProvider({ children }) {
         throw err;
       }
     },
-    [user, joinedCommunities, joinedCommunityList, addJoinedCommunity],
+    [user, joinedCommunities, joinedCommunityList, moderatedCommunities, addJoinedCommunity],
   );
 
   const value = useMemo(

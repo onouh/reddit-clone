@@ -356,7 +356,7 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters: [$ref: '#/components/parameters/CommunityNamePath']
       responses:
-        '200': { description: Left }
+        '200': { description: Left the community. Moderation privileges and ownership remain unchanged. }
 
   /communities/{name}/leave:
     delete:
@@ -365,7 +365,7 @@ paths:
       security: [{ bearerAuth: [] }]
       parameters: [$ref: '#/components/parameters/CommunityNamePath']
       responses:
-        '200': { description: Left }
+        '200': { description: Left the community. Moderation privileges and ownership remain unchanged. }
 
   /communities/{name}/settings:
     patch:
@@ -596,7 +596,7 @@ paths:
   /votes:
     post:
       tags: [Votes]
-      summary: Cast, toggle, or flip a vote inside a MongoDB ACID snapshot transaction
+      summary: Set a vote atomically. Repeat the same value for a no-op or send zero to clear it.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -609,8 +609,16 @@ paths:
                 targetType: { type: string, enum: [Post, Comment] }
                 targetId: { type: string }
                 value: { type: integer, enum: [-1, 0, 1] }
+                mode:
+                  type: string
+                  enum: [set]
+                  default: set
+                  description: Optional for compatibility. Only set is supported.
       responses:
-        '200': { description: Vote recorded atomically }
+        '200':
+          description: Returns targetType, targetId, score, voteVersion, userVote, prevValue, delta and post hotScore. Identical votes return zero delta.
+        '409': { description: Target inactive or transaction retry limit reached }
+        '503': { description: Commit outcome unknown. Refresh to verify. }
 
   /reports:
     post:

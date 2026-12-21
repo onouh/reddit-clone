@@ -11,34 +11,14 @@ const MAX_TXN_RETRIES = 8;
 const VALID_TARGET_TYPES = new Set(['Post', 'Comment']);
 const VALID_VOTE_VALUES = new Set([-1, 0, 1]);
 
-/**
- * Pure helper computing the exact vote state transition and net score delta.
- * Exported separately so unit tests can verify transition math without a DB.
- *
- * Rules:
- * - requestedValue === 0 removes any existing vote (nextValue = 0).
- * - requestedValue === prevValue toggles off the existing vote (nextValue = 0).
- * - Otherwise sets vote to requestedValue (-1 or 1).
- * - delta = nextValue - prevValue (always in [-2, -1, 0, 1, 2]).
- *
- * @param {number} prevValue - Current persisted vote (-1, 0, or 1)
- * @param {number} requestedValue - Incoming requested vote (-1, 0, or 1)
- * @returns {{ prevValue: number, nextValue: number, delta: number, action: 'create'|'update'|'delete'|'noop' }}
- */
+// An identical request is a no-op. Only an explicit zero removes a vote.
 function computeVoteTransition(prevValue, requestedValue) {
   const prev = prevValue === 1 ? 1 : prevValue === -1 ? -1 : 0;
-
-  if (!Number.isInteger(requestedValue) || !VALID_VOTE_VALUES.has(requestedValue)) {
+  if (!VALID_VOTE_VALUES.has(requestedValue)) {
     throw new AppError('Vote value must be -1, 0, or 1.', 400, 'INVALID_VOTE_VALUE');
   }
 
-  let nextValue;
-  if (requestedValue === 0 || requestedValue === prev) {
-    nextValue = 0;
-  } else {
-    nextValue = requestedValue;
-  }
-
+  const nextValue = requestedValue;
   const delta = nextValue - prev;
 
   let action = 'noop';
@@ -98,12 +78,31 @@ function toObjectId(value, label) {
   throw new AppError(`Invalid ${label}.`, 400, 'INVALID_ID');
 }
 
-/**
- * Casts, flips, or removes a vote inside a MongoDB ACID transaction using
- * snapshot isolation and majority write concern, with bounded retries for
- * write conflicts, transient transaction errors, unknown commit results, and
- * unique-index duplicate-key races.
- */
+// MongoDB returns the pre-image of the very write that claimed this key.
+// Preserve the entire document (including timestamps) on a duplicate request.
+async function writeVote(key, value, session) {
+  if (value === 0) {
+    return Vote.findOneAndDelete(key, { session }).lean();
+  }
+  return Vote.findOneAndUpdate(
+    key,
+    [{
+      $replaceWith: {
+        $cond: [
+          { $eq: ['$value', value] },
+          '$$ROOT',
+          { $mergeObjects: ['$$ROOT', {
+            value,
+            createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
+            updatedAt: '$$NOW',
+          }] },
+        ],
+      },
+    }],
+    { upsert: true, returnDocument: 'before', timestamps: false, session }
+  ).lean();
+}
+
 async function castVote({ userId, targetType, targetId, value }) {
   if (!VALID_TARGET_TYPES.has(targetType)) {
     throw new AppError('targetType must be "Post" or "Comment".', 400, 'INVALID_TARGET_TYPE');
@@ -125,19 +124,15 @@ async function castVote({ userId, targetType, targetId, value }) {
     writeConcern: { w: 'majority' },
   };
 
-  let lastError = null;
-
   for (let attempt = 0; attempt < MAX_TXN_RETRIES; attempt += 1) {
     const session = await mongoose.startSession();
-    let result = null;
-
     try {
-      await session.withTransaction(async () => {
+      return await session.withTransaction(async () => {
         // 1. Read target inside the snapshot transaction
         const selectFields =
           targetType === 'Post'
-            ? '_id author community score status createdAt hotScore'
-            : '_id author post score status createdAt';
+            ? '_id author community score voteVersion status createdAt hotScore'
+            : '_id author post score voteVersion status createdAt';
         const target = await TargetModel.findById(targetObjectId)
           .select(selectFields)
           .session(session);
@@ -179,63 +174,27 @@ async function castVote({ userId, targetType, targetId, value }) {
           }
         }
 
-        // 2. Read existing vote inside the same snapshot transaction
-        const existingVote = await Vote.findOne({
-          user: userObjectId,
-          targetType,
-          targetId: targetObjectId,
-        }).session(session);
-
-        // 3. Compute exact transition and delta (-2..+2)
-        const transition = computeVoteTransition(
-          existingVote ? existingVote.value : 0,
-          value
-        );
-
-        // 4. Upsert/delete vote document enforcing unique (user, targetType, targetId)
-        if (transition.action === 'create') {
-          await Vote.create(
-            [
-              {
-                user: userObjectId,
-                targetType,
-                targetId: targetObjectId,
-                value: transition.nextValue,
-              },
-            ],
-            { session }
-          );
-        } else if (transition.action === 'update') {
-          existingVote.value = transition.nextValue;
-          await existingVote.save({ session });
-        } else if (transition.action === 'delete') {
-          await Vote.deleteOne({ _id: existingVote._id }, { session });
-        }
+        const key = { user: userObjectId, targetType, targetId: targetObjectId };
+        const previous = await writeVote(key, value, session);
+        const transition = computeVoteTransition(previous?.value ?? 0, value);
 
         let updatedScore = target.score || 0;
+        let voteVersion = target.voteVersion || 0;
         let updatedHotScore = targetType === 'Post' ? (target.hotScore || 0) : undefined;
 
-        // 5. Atomically apply score, hotScore (for Posts), and author karma delta
         if (transition.delta !== 0) {
-          const updatedTarget = await TargetModel.findOneAndUpdate(
-            { _id: targetObjectId },
-            { $inc: { score: transition.delta } },
-            { new: true, session }
-          );
-
-          updatedScore = updatedTarget ? updatedTarget.score : updatedScore + transition.delta;
-
+          // A concurrent target write invalidates this snapshot and retries the
+          // entire transaction, including the previous vote and hot score.
+          const update = { $inc: { score: transition.delta, voteVersion: 1 } };
           if (targetType === 'Post') {
-            updatedHotScore = computeHotScore(
-              updatedScore,
-              updatedTarget ? updatedTarget.createdAt : target.createdAt
-            );
-            await Post.updateOne(
-              { _id: targetObjectId },
-              { $set: { hotScore: updatedHotScore } },
-              { session }
-            );
+            updatedHotScore = computeHotScore(updatedScore + transition.delta, target.createdAt);
+            update.$set = { hotScore: updatedHotScore };
           }
+          const updatedTarget = await TargetModel.findByIdAndUpdate(targetObjectId, update, {
+            new: true, session, select: 'score voteVersion',
+          });
+          updatedScore = updatedTarget.score;
+          voteVersion = updatedTarget.voteVersion;
 
           if (target.author) {
             await User.updateOne(
@@ -246,42 +205,33 @@ async function castVote({ userId, targetType, targetId, value }) {
           }
         }
 
-        result = {
+        return {
           targetType,
           targetId: targetObjectId.toString(),
           score: updatedScore,
+          voteVersion,
           userVote: transition.nextValue,
           prevValue: transition.prevValue,
           delta: transition.delta,
           ...(targetType === 'Post' ? { hotScore: updatedHotScore } : {}),
         };
       }, txOptions);
-
-      return result;
     } catch (err) {
-      lastError = err;
-
-      if (isRetryableVoteError(err) && attempt < MAX_TXN_RETRIES - 1) {
-        const backoffMs = 15 * (attempt + 1) + Math.floor(Math.random() * 25);
-        await sleep(backoffMs);
-        continue;
+      // The driver retries commit. Replaying an ambiguous transaction could
+      // overwrite a later selection from another tab.
+      if (hasErrorLabel(err, 'UnknownTransactionCommitResult')) {
+        throw new AppError('Vote outcome is uncertain. Refresh to verify.', 503, 'VOTE_COMMIT_UNKNOWN');
       }
-
-      if (isRetryableVoteError(err)) {
-        throw new AppError(
-          'Could not record vote due to concurrent updates. Please try again.',
-          409,
-          'VOTE_CONFLICT'
-        );
+      if (!isRetryableVoteError(err)) throw err;
+      if (attempt < MAX_TXN_RETRIES - 1) {
+        await sleep(15 * (attempt + 1) + Math.floor(Math.random() * 25));
       }
-
-      throw err;
     } finally {
       await session.endSession();
     }
   }
 
-  throw lastError || new AppError('Vote failed after maximum retries.', 409, 'VOTE_CONFLICT');
+  throw new AppError('Could not record vote due to concurrent updates. Please retry.', 409, 'VOTE_CONFLICT');
 }
 
 module.exports = {

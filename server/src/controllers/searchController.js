@@ -71,7 +71,7 @@ async function searchCommunitiesList({ regex, skip, limit, reqUser }) {
     serializeCommunity(c, {
       isMember: membershipSet.has(c._id.toString()),
       isModerator: userId
-        ? Array.isArray(c.moderators) && c.moderators.some((m) => m.toString() === userId)
+        ? Array.isArray(c.moderators) && c.moderators.some((m) => String(m) === userId)
         : false,
     })
   );

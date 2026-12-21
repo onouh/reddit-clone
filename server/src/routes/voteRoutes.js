@@ -10,6 +10,7 @@ router.post(
   '/',
   requireAuth,
   [
+    body('mode').optional().custom((mode) => mode === 'set').withMessage('Votes are idempotent. Send value 0 to remove a vote.'),
     body('targetType')
       .isIn(['Post', 'Comment'])
       .withMessage('targetType must be "Post" or "Comment".'),

@@ -148,6 +148,7 @@ function buildCommentTree(flatComments = [], options = {}) {
         ? (status === 'deleted' ? '[deleted]' : '[removed by moderator]')
         : String(raw.body || ''),
       author: isHidden ? null : serializeCommentAuthor(raw.author),
+      voteVersion: raw.voteVersion || 0,
       score: Number.isFinite(Number(raw.score)) ? Number(raw.score) : 0,
       userVote: isHidden ? 0 : getVoteFromMap(voteMap, id),
       isOp: !isHidden && Boolean(postAuthorIdStr && rawAuthorId && rawAuthorId === postAuthorIdStr),

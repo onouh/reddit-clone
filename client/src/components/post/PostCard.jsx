@@ -243,8 +243,8 @@ export default function PostCard({
     }
   };
 
-  const handleVoteChange = ({ score, userVote }) => {
-    const next = { ...currentPost, score, userVote };
+  const handleVoteChange = ({ score, userVote, voteVersion }) => {
+    const next = { ...currentPost, score, userVote, voteVersion };
     setLocalPost(next);
     onUpdated?.(next);
   };
@@ -881,6 +881,7 @@ export default function PostCard({
           <VotePill
             targetType="Post"
             targetId={postId}
+            voteVersion={currentPost.voteVersion}
             score={currentPost.score}
             userVote={currentPost.userVote}
             size="md"

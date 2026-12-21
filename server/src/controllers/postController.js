@@ -27,7 +27,7 @@ function isUserBanned(community, userId) {
   if (!community || !userId || !Array.isArray(community.bannedUsers)) {
     return false;
   }
-  return community.bannedUsers.some((id) => id.toString() === userId);
+  return community.bannedUsers.some((id) => String(id) === userId);
 }
 
 function validateHttpUrl(rawUrl) {
@@ -111,7 +111,7 @@ function formatPost(post, { userVote = 0, isSaved = false, viewerId = null } = {
           iconUrl: post.community.iconFileId ? `/api/media/${post.community.iconFileId}` : null,
           memberCount: post.community.memberCount ?? undefined,
           moderators: Array.isArray(post.community.moderators)
-            ? post.community.moderators.map((m) => (m && m._id ? m._id.toString() : m.toString()))
+            ? post.community.moderators.filter(Boolean).map((m) => String(m._id || m))
             : [],
           rules: Array.isArray(post.community.rules) ? post.community.rules : undefined,
           flairs: Array.isArray(post.community.flairs) ? post.community.flairs : undefined,
@@ -142,6 +142,7 @@ function formatPost(post, { userVote = 0, isSaved = false, viewerId = null } = {
     imageUrl: !isRemoved && post.imageFileId ? `/api/media/${post.imageFileId}` : null,
     linkUrl: isRemoved ? null : post.linkUrl || null,
     flair: post.flair && post.flair.text ? post.flair : null,
+    voteVersion: post.voteVersion || 0,
     score: Number(post.score) || 0,
     hotScore: Number(post.hotScore) || 0,
     commentCount: Math.max(0, Number(post.commentCount) || 0),

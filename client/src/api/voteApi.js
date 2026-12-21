@@ -5,6 +5,7 @@ export const voteApi = {
     const { data } = await apiClient.post('/votes', {
       targetType, // 'Post' | 'Comment'
       targetId,
+      mode: 'set',
       value, // 1 | -1 | 0
     });
     return data; // { targetType, targetId, score, userVote }

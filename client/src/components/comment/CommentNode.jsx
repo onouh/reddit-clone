@@ -71,16 +71,18 @@ export default function CommentNode({
   const [actionBusy, setActionBusy] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [localVoteScore, setLocalVoteScore] = useState({
+    voteVersion: comment?.voteVersion || 0,
     score: Number(comment?.score) || 0,
     userVote: Number(comment?.userVote) || 0,
   });
 
   useEffect(() => {
     setLocalVoteScore({
+      voteVersion: comment?.voteVersion || 0,
       score: Number(comment?.score) || 0,
       userVote: Number(comment?.userVote) || 0,
     });
-  }, [comment?.score, comment?.userVote]);
+  }, [comment?.score, comment?.userVote, comment?.voteVersion]);
 
   if (!comment) return null;
 
@@ -423,6 +425,7 @@ export default function CommentNode({
                 <VotePill
                   targetType="Comment"
                   targetId={commentId}
+                  voteVersion={localVoteScore.voteVersion}
                   score={localVoteScore.score}
                   userVote={localVoteScore.userVote}
                   size="sm"

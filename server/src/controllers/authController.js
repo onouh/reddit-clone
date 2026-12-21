@@ -54,7 +54,7 @@ async function buildSessionData(user) {
       iconFileId: c.iconFileId || null,
       memberCount: c.memberCount || 0,
       isModerator: Array.isArray(c.moderators)
-        ? c.moderators.some((modId) => modId.toString() === user._id.toString())
+        ? c.moderators.some((modId) => String(modId) === user._id.toString())
         : false,
     }));
 

@@ -1,10 +1,25 @@
 const mongoose = require('mongoose');
+const Vote = require('../models/Vote');
 const { env } = require('./env');
 
 const GRIDFS_BUCKET_NAME = 'media';
 
 let gridFSBucket = null;
 let bucketDbRef = null;
+const voteIndexBuilds = new WeakMap();
+
+function ensureVoteIndexes() {
+  const db = mongoose.connection.db;
+  if (!voteIndexBuilds.has(db)) {
+    // Idempotent migration. Never drop indexes or silently discard duplicate data.
+    const ready = Vote.createIndexes().catch((err) => {
+      voteIndexBuilds.delete(db);
+      throw err;
+    });
+    voteIndexBuilds.set(db, ready);
+  }
+  return voteIndexBuilds.get(db);
+}
 
 async function connectDB(uri) {
   const targetUri = uri || env.mongodbUri;
@@ -13,6 +28,7 @@ async function connectDB(uri) {
   }
 
   if (mongoose.connection.readyState === 1) {
+    await ensureVoteIndexes();
     return mongoose.connection;
   }
 
@@ -30,6 +46,7 @@ async function connectDB(uri) {
 
   gridFSBucket = null;
   bucketDbRef = null;
+  await ensureVoteIndexes();
   return mongoose.connection;
 }
 

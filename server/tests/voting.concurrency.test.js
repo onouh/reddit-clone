@@ -36,7 +36,7 @@ function invokeHandler(handler, req) {
 // ---------------------------------------------------------------------------
 // 1. Pure Unit Tests
 // ---------------------------------------------------------------------------
-test('computeVoteTransition: create, flip, toggle-off, remove, and invalid values', () => {
+test('computeVoteTransition: create, flip, repeat, remove, and invalid values', () => {
   assert.deepEqual(computeVoteTransition(0, 1), {
     prevValue: 0,
     nextValue: 1,
@@ -54,18 +54,6 @@ test('computeVoteTransition: create, flip, toggle-off, remove, and invalid value
     nextValue: 0,
     delta: 0,
     action: 'noop',
-  });
-  assert.deepEqual(computeVoteTransition(1, 1), {
-    prevValue: 1,
-    nextValue: 0,
-    delta: -1,
-    action: 'delete',
-  });
-  assert.deepEqual(computeVoteTransition(-1, -1), {
-    prevValue: -1,
-    nextValue: 0,
-    delta: 1,
-    action: 'delete',
   });
   assert.deepEqual(computeVoteTransition(1, 0), {
     prevValue: 1,
@@ -91,6 +79,12 @@ test('computeVoteTransition: create, flip, toggle-off, remove, and invalid value
     delta: 2,
     action: 'update',
   });
+
+  for (const value of [-1, 0, 1]) {
+    assert.deepEqual(computeVoteTransition(value, value), {
+      prevValue: value, nextValue: value, delta: 0, action: 'noop',
+    });
+  }
 
   assert.throws(() => computeVoteTransition(0, 2), /must be -1, 0, or 1/i);
   assert.throws(() => computeVoteTransition(1, 1.5), /must be -1, 0, or 1/i);
@@ -320,6 +314,28 @@ test('ACID Voting (25 single-user + 50-user storm) & Membership Concurrency Stor
     assert.equal(freshComment.score, expectedCommentScore);
     assert.equal(updatedAuthor.commentKarma, expectedCommentScore);
 
+    // Repeat the same desired votes concurrently, including flips and removals.
+    // Check against the requested choices independently of the stored vote rows.
+    for (const [targetType, target, karma] of [
+      ['Post', post, 'postKarma'], ['Comment', comment, 'commentKarma'],
+    ]) {
+      const choices = voters.map((_, index) => index % 3 - 1);
+      const results = await Promise.all(voters.flatMap((voter, index) => {
+        const request = { userId: voter._id, targetType, targetId: target._id, value: choices[index] };
+        return [castVote(request), castVote(request)];
+      }));
+      const rows = await Vote.find({ targetType, targetId: target._id }).lean();
+      const byUser = new Map(rows.map((row) => [String(row.user), row.value]));
+      assert.deepEqual(voters.map((voter) => byUser.get(String(voter._id)) || 0), choices);
+      assert.equal(rows.length, choices.filter(Boolean).length);
+      const expected = choices.reduce((sum, vote) => sum + vote, 0);
+      const saved = await target.constructor.findById(target._id);
+      assert.equal(saved.score, expected);
+      assert.equal((await User.findById(author._id))[karma], expected);
+      assert.equal(saved.voteVersion, Math.max(...results.map((result) => result.voteVersion)));
+      assert.equal(results.find((result) => result.voteVersion === saved.voteVersion).score, expected);
+    }
+
     // Storm 4: Concurrent ACID join / duplicate-join / leave membership storm
     const joinStormUsers = voters.slice(0, 20);
     await Promise.all(
@@ -350,6 +366,154 @@ test('ACID Voting (25 single-user + 50-user storm) & Membership Concurrency Stor
     ]);
     assert.equal(memberCount, 11);
     assert.equal(freshComm.memberCount, memberCount, 'memberCount must equal CommunityMember count after leave storm');
+  } finally {
+    await disconnectDB();
+    await replSet.stop();
+  }
+});
+
+// Hold each transaction after it has read the target, just before the atomic vote write.
+// Promise.all alone can let early requests commit before the others read.
+async function simultaneousVotes(t, app, targetType, targetId, ballots) {
+  const sessions = new Set();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    release();
+  }, 10_000);
+  const exec = Vote.Query.prototype.exec;
+  const hook = t.mock.method(Vote.Query.prototype, 'exec', async function (...args) {
+    const session = this.getOptions().session;
+    const isWrite = this.op === 'findOneAndUpdate' || this.op === 'findOneAndDelete';
+    if (isWrite && session && sessions.size < ballots.length) {
+      sessions.add(session);
+      if (sessions.size === ballots.length) {
+        clearTimeout(timer);
+        release();
+      }
+      await gate;
+    }
+    return exec.apply(this, args);
+  });
+
+  try {
+    const request = require('supertest');
+    const { signAccessToken } = require('../src/middleware/auth');
+    const responses = await Promise.all(ballots.map(([voter, value]) =>
+      request(app).post('/api/votes')
+        .set('Authorization', 'Bearer ' + signAccessToken(voter))
+        .send({ targetType, targetId, value })
+        .timeout(30_000)
+    ));
+    assert.ok(!timedOut, 'Timed out waiting for all voting transactions to read');
+    assert.equal(sessions.size, ballots.length, 'Every vote must reach the read barrier');
+    return responses.map(({ status, body }, index) => {
+      const [voter, value] = ballots[index];
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(body.userVote, value);
+      return { ...body, voter: voter.id };
+    });
+  } finally {
+    clearTimeout(timer);
+    release();
+    hook.mock.restore();
+  }
+}
+
+test('Simultaneous HTTP votes from the same snapshot preserve scores and karma', { timeout: 90_000 }, async (t) => {
+  const { createApp } = require('../src/app');
+  const app = createApp();
+  const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  try {
+    await connectDB(replSet.getUri());
+    // Verify the real startup migration, without creating the vote index in the test.
+    const indexes = await Vote.collection.indexes();
+    assert.ok(indexes.some(({ key, unique }) => unique &&
+      JSON.stringify(key) === JSON.stringify({ user: 1, targetType: 1, targetId: 1 })));
+    await Promise.all([User, Community, Post, Comment].map((model) => model.syncIndexes()));
+    const [author, a, b, c, d, e, f] = await User.insertMany(
+      Array.from({ length: 7 }, (_, i) => ({
+        username: 'sync_' + i, usernameLower: 'sync_' + i,
+        email: 'sync_' + i + '@test.local', passwordHash: 'unused',
+      }))
+    );
+    const community = await Community.create({ name: 'sync_votes', creator: author._id });
+    await t.test('30 simultaneous identical POST /api/votes requests commit exactly one upvote', async (batch) => {
+      const target = await Post.create({
+        community: community._id, author: b._id, title: 'Duplicate upvotes', body: 'Test', type: 'text',
+      });
+      const results = await simultaneousVotes(batch, app, 'Post', target.id, Array(30).fill([a, 1]));
+      assert.equal(results.length, 30);
+      assert.equal(results.filter((result) => result.delta === 1).length, 1);
+      assert.equal(results.filter((result) => result.delta === 0).length, 29);
+      for (const { voter, ...body } of results) {
+        assert.equal(voter, a.id);
+        assert.deepEqual(body, {
+          targetType: 'Post', targetId: target.id, score: 1, voteVersion: 1, userVote: 1,
+          prevValue: 1 - body.delta, delta: body.delta, hotScore: computeHotScore(1, target.createdAt),
+        });
+      }
+      const key = { user: a._id, targetType: 'Post', targetId: target._id };
+      const rows = await Vote.find({ targetId: target._id }).lean();
+      assert.equal(rows.length, 1);
+      assert.equal(String(rows[0].user), a.id);
+      assert.equal(rows[0].value, 1);
+      assert.equal((await Post.findById(target._id)).score, 1);
+      assert.equal((await User.findById(b._id)).postKarma, 1);
+      await assert.rejects(Vote.collection.insertOne({ ...key, value: -1 }), { code: 11000 });
+
+      // A later retry must also preserve timestamps and the score revision.
+      const before = await Post.findById(target._id).lean();
+      await castVote({ userId: a.id, targetId: target.id, targetType: 'Post', value: 1 });
+      assert.deepEqual(await Vote.findOne(key).lean(), rows[0]);
+      assert.deepEqual(await Post.findById(target._id).lean(), before);
+    });
+
+    const post = await Post.create({
+      community: community._id, author: author._id, title: 'Simultaneous voting', body: 'Test', type: 'text',
+    });
+    const comment = await Comment.create({ post: post._id, author: author._id, body: 'Test' });
+
+    for (const [model, target, karma] of [[Post, post, 'postKarma'], [Comment, comment, 'commentKarma']]) {
+      const expected = new Map();
+      let version = 0;
+      let score = 0;
+      for (const ballots of [
+        // Opposing choices from a, duplicate requests from b, and four independent votes.
+        [[a, 1], [a, -1], [b, 1], [b, 1], [c, -1], [d, 1], [e, -1], [f, -1]],
+        // Simultaneous clears, flips in both directions, and a duplicate clear.
+        [[a, 0], [a, 0], [b, -1], [c, 1], [d, 0], [e, 1], [f, 0]],
+      ]) {
+        const results = await simultaneousVotes(t, app, model.modelName, target.id, ballots);
+        // Commit order, not HTTP completion order, determines the winning vote.
+        // A no-op reads the version produced by the preceding change.
+        results.sort((x, y) => x.voteVersion - y.voteVersion || Math.abs(y.delta) - Math.abs(x.delta));
+        for (const result of results) {
+          const previous = expected.get(result.voter) || 0;
+          const delta = result.userVote - previous;
+          if (delta) version += 1;
+          score += delta;
+          assert.equal(result.prevValue, previous);
+          assert.equal(result.delta, delta);
+          assert.equal(result.voteVersion, version);
+          assert.equal(result.score, score);
+          if (result.userVote) expected.set(result.voter, result.userVote);
+          else expected.delete(result.voter);
+        }
+
+        const rows = await Vote.find({ targetType: model.modelName, targetId: target._id }).lean();
+        assert.equal(rows.length, expected.size, 'No duplicate votes or leftover cleared votes');
+        assert.deepEqual(new Map(rows.map((row) => [String(row.user), row.value])), expected);
+        const saved = await model.findById(target._id);
+        assert.equal(saved.voteVersion, version);
+        assert.equal(saved.score, score);
+        assert.equal((await User.findById(author._id))[karma], score);
+        if (model === Post) assert.equal(saved.hotScore, computeHotScore(score, saved.createdAt));
+      }
+      assert.equal(score, 1);
+    }
   } finally {
     await disconnectDB();
     await replSet.stop();

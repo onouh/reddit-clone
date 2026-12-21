@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowBigDown, ArrowBigUp } from 'lucide-react';
 import voteApi from '../../api/voteApi.js';
 import { extractApiError } from '../../api/client.js';
+import { useChat } from '../../context/ChatContext.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../common/Toast.jsx';
 import { formatScore } from '../common/formatUtils.js';
@@ -15,6 +16,7 @@ export default function VotePill({
   targetId,
   score = 0,
   userVote = 0,
+  voteVersion = 0,
   size = 'md', // 'md' | 'sm'
   onVoteChange,
   disabled = false,
@@ -23,79 +25,74 @@ export default function VotePill({
   const { isAuthenticated, openAuthModal } = useAuth();
   const { toast } = useToast();
 
-  const [displayScore, setDisplayScore] = useState(Number(score) || 0);
-  const [currentVote, setCurrentVote] = useState(Number(userVote) || 0);
-  const [pending, setPending] = useState(false);
+  const { subscribeSocketEvent } = useChat();
+  const [confirmed, setConfirmed] = useState({ score, userVote, voteVersion });
+  const [desired, setDesired] = useState(null);
+  const latest = useRef(null);
+  const inFlight = useRef(false);
+  const ownVersion = useRef(voteVersion);
+  const saved = useRef(confirmed);
+  const currentVote = desired ?? confirmed.userVote;
+  const displayScore = confirmed.score + currentVote - confirmed.userVote;
 
-  const requestSeqRef = useRef(0);
-
-  // Sync when server/parent prop changes externally
-  useEffect(() => {
-    if (!pending) {
-      setDisplayScore(Number(score) || 0);
+  // Public score events and private vote responses can arrive in either order.
+  // A newer public score must not obscure an earlier personal vote change.
+  const accept = useCallback((update) => {
+    const next = { ...saved.current };
+    if (update.voteVersion >= next.voteVersion) {
+      next.score = update.score;
+      next.voteVersion = update.voteVersion;
     }
-  }, [score, pending]);
+    if (update.userVote !== undefined && update.voteVersion >= ownVersion.current) {
+      next.userVote = update.userVote;
+      ownVersion.current = update.voteVersion;
+    }
+    saved.current = next;
+    setConfirmed(next);
+  }, []);
 
   useEffect(() => {
-    if (!pending) {
-      setCurrentVote(Number(userVote) || 0);
-    }
-  }, [userVote, pending]);
+    accept({ score, userVote, voteVersion });
+  }, [accept, score, userVote, voteVersion]);
+
+  useEffect(() => subscribeSocketEvent('vote:updated', (update) => {
+    if (update.targetType === targetType && update.targetId === targetId) accept(update);
+  }), [accept, subscribeSocketEvent, targetId, targetType]);
 
   const handleVote = async (clickedValue, event) => {
-    event?.stopPropagation();
-    event?.preventDefault();
-
+    event.stopPropagation();
+    event.preventDefault();
     if (disabled || !targetId) return;
-
     if (!isAuthenticated) {
       openAuthModal('login');
       return;
     }
 
-    const prevVote = currentVote;
-    const prevScore = displayScore;
-    const nextVote = prevVote === clickedValue ? 0 : clickedValue;
-    const delta = nextVote - prevVote;
-    const optimisticScore = prevScore + delta;
+    const previous = latest.current ?? saved.current.userVote;
+    latest.current = previous === clickedValue ? 0 : clickedValue;
+    setDesired(latest.current);
+    if (inFlight.current) return;
 
-    requestSeqRef.current += 1;
-    const reqId = requestSeqRef.current;
-
-    setCurrentVote(nextVote);
-    setDisplayScore(optimisticScore);
-    setPending(true);
-
+    // Serialize writes, coalescing intermediate clicks into the latest intent.
+    inFlight.current = true;
     try {
-      const data = await voteApi.cast({
-        targetType,
-        targetId,
-        value: nextVote,
-      });
-
-      if (reqId === requestSeqRef.current) {
-        const serverScore = Number.isFinite(Number(data?.score))
-          ? Number(data.score)
-          : optimisticScore;
-        const serverVote = Number.isFinite(Number(data?.userVote))
-          ? Number(data.userVote)
-          : nextVote;
-
-        setDisplayScore(serverScore);
-        setCurrentVote(serverVote);
-        onVoteChange?.({ score: serverScore, userVote: serverVote });
+      while (latest.current !== null) {
+        const value = latest.current;
+        try {
+          const data = await voteApi.cast({ targetType, targetId, value });
+          accept(data);
+        } catch (err) {
+          if (latest.current === value) {
+            toast.error(extractApiError(err, 'Could not save your vote.'));
+          }
+        }
+        if (latest.current === value) break;
       }
-    } catch (err) {
-      if (reqId === requestSeqRef.current) {
-        setCurrentVote(prevVote);
-        setDisplayScore(prevScore);
-        onVoteChange?.({ score: prevScore, userVote: prevVote });
-      }
-      toast.error(extractApiError(err, 'Could not save your vote.'));
     } finally {
-      if (reqId === requestSeqRef.current) {
-        setPending(false);
-      }
+      latest.current = null;
+      inFlight.current = false;
+      setDesired(null);
+      onVoteChange?.(saved.current);
     }
   };
 
@@ -114,6 +111,7 @@ export default function VotePill({
           type="button"
           onClick={(e) => handleVote(1, e)}
           disabled={disabled}
+          aria-busy={desired !== null}
           aria-label={isUp ? 'Remove upvote' : 'Upvote'}
           aria-pressed={isUp}
           className="inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-bg-hover disabled:opacity-50"
@@ -145,6 +143,7 @@ export default function VotePill({
           type="button"
           onClick={(e) => handleVote(-1, e)}
           disabled={disabled}
+          aria-busy={desired !== null}
           aria-label={isDown ? 'Remove downvote' : 'Downvote'}
           aria-pressed={isDown}
           className="inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-bg-hover disabled:opacity-50"
@@ -183,6 +182,7 @@ export default function VotePill({
         type="button"
         onClick={(e) => handleVote(1, e)}
         disabled={disabled}
+        aria-busy={desired !== null}
         aria-label={isUp ? 'Remove upvote' : 'Upvote'}
         aria-pressed={isUp}
         className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${neutralHover}`}
@@ -205,6 +205,7 @@ export default function VotePill({
         type="button"
         onClick={(e) => handleVote(-1, e)}
         disabled={disabled}
+        aria-busy={desired !== null}
         aria-label={isDown ? 'Remove downvote' : 'Downvote'}
         aria-pressed={isDown}
         className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:opacity-50 ${neutralHover}`}

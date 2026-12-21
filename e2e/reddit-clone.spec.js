@@ -304,3 +304,74 @@ test.describe('Anti Reddit Clone — Full Mutating E2E Suite', () => {
     }
   });
 });
+
+test('Community votes survive reload and owners have no community deletion control', async ({ page, request }) => {
+  const owner = await registerViaApi(request, uniqueTag('owner'));
+  const name = uniqueTag('fsar');
+  await createCommunityViaApi(request, owner.token, name);
+  await createPostViaApi(request, owner.token, name, {
+    type: 'text', title: 'Community voting', body: 'Vote on this post.',
+  });
+  await loginViaUI(page, { identifier: owner.user.username });
+  await page.goto('/r/' + name);
+  await page.getByRole('button', { name: 'Joined', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeEnabled();
+  await expect(page.getByRole('link', { name: 'Mod Tools' }).first()).toBeVisible();
+  const button = (label) => page.getByRole('button', { name: label, exact: true });
+  await button('Upvote').click();
+  await expect(button('Remove upvote')).toHaveAttribute('aria-busy', 'false');
+  await page.reload();
+  await expect(button('Remove upvote')).toBeVisible();
+  await expect(button('Join')).toBeVisible();
+  await button('Downvote').click();
+  await expect(button('Remove downvote')).toHaveAttribute('aria-busy', 'false');
+  await page.reload();
+  await button('Remove downvote').click();
+  await expect(button('Downvote')).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('link', { name: 'Mod Tools' }).first().click();
+  await expect(page.getByRole('heading', { name: /Mod Tools/ })).toBeVisible();
+  await expect(button('Delete community')).toHaveCount(0);
+});
+
+test('Community votes survive overlapping clicks and another voter changing the score', async ({ page, request }) => {
+  const owner = await registerViaApi(request, uniqueTag('voter'));
+  const other = await registerViaApi(request, uniqueTag('other'));
+  const name = uniqueTag('fsar');
+  await createCommunityViaApi(request, owner.token, name);
+  const post = await createPostViaApi(request, owner.token, name, {
+    type: 'text', title: 'Concurrent voting', body: 'One vote per account.',
+  });
+  await loginViaUI(page, { identifier: owner.user.username });
+  await page.goto('/r/' + name);
+  const button = (label) => page.getByRole('button', { name: label, exact: true });
+  const score = page.locator('button[aria-label*="vote" i]').first().locator('..').locator('span');
+
+  // Hold back the first HTTP response until the other voter's update arrives.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/votes', async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await button('Upvote').click();
+  await button('Downvote').click();
+  await expect(button('Remove downvote')).toHaveAttribute('aria-busy', 'true');
+  const otherVote = (value) => request.post(API_BASE + '/votes', {
+    headers: { Authorization: 'Bearer ' + other.token },
+    data: { targetType: 'Post', targetId: post.id, value, mode: 'set' },
+  });
+  try {
+    expect((await otherVote(1)).ok()).toBe(true);
+    await expect(score).toHaveText('0');
+  } finally {
+    release();
+  }
+  await expect(button('Remove downvote')).toHaveAttribute('aria-busy', 'false');
+  await expect(score).toHaveText('0');
+  expect((await otherVote(-1)).ok()).toBe(true);
+  await expect(score).toHaveText('-2');
+  await page.reload();
+  await expect(button('Remove downvote')).toBeVisible();
+  await expect(score).toHaveText('-2');
+});

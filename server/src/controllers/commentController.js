@@ -304,6 +304,7 @@ const updateComment = asyncHandler(async (req, res) => {
       status: populated.status,
       body: populated.body,
       author: serializeCommentAuthor(populated.author),
+      voteVersion: populated.voteVersion || 0,
       score: Number(populated.score) || 0,
       userVote: vote ? vote.value : 0,
       isOp: Boolean(post && post.author && post.author.toString() === req.user.id),

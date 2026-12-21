@@ -42,9 +42,9 @@ function CommunityResultCard({ community }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
 
+  const [memberCount, setMemberCount] = useState(Number(community?.memberCount) || 0);
   if (!community?.name) return null;
-  const joined = isJoined(community.name) || Boolean(community.isMember);
-  const memberCount = Number(community.memberCount) || 0;
+  const joined = isJoined(community.name);
 
   const handleToggleJoin = async (event) => {
     event.preventDefault();
@@ -54,6 +54,7 @@ function CommunityResultCard({ community }) {
     try {
       const result = await toggleJoinedCommunity(community.name, community);
       if (!result?.requiresAuth) {
+        setMemberCount(result.memberCount);
         toast.success(
           result?.joined
             ? `Joined r/${community.name}`

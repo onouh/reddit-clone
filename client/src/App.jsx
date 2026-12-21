@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import AppShell from './components/layout/AppShell.jsx';
 import AuthModal, { AuthForm } from './components/auth/AuthModal.jsx';
 import CreateCommunityModal from './components/community/CreateCommunityModal.jsx';
@@ -14,6 +14,15 @@ import SearchResultsPage from './pages/SearchResultsPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
 import { useAuth } from './context/AuthContext.jsx';
 import { NotificationProvider } from './context/NotificationContext.jsx';
+
+// Viewer-specific votes and permissions must load after session restoration.
+// Reset page state when navigating between communities or switching accounts.
+function CommunityRoute({ page: Page }) {
+  const { user, loading } = useAuth();
+  const { name, postId } = useParams();
+  if (loading) return <AppShell><div role="status">Loading community…</div></AppShell>;
+  return <Page key={`${name}:${postId || ''}:${user?._id || user?.id || 'guest'}`} />;
+}
 
 function AuthPage({ initialMode }) {
   const navigate = useNavigate();
@@ -59,9 +68,9 @@ export default function App() {
         <Route path="/popular" element={<FeedPage feedType="popular" />} />
         <Route path="/explore" element={<ExploreCommunitiesPage />} />
         <Route path="/communities" element={<Navigate to="/explore" replace />} />
-        <Route path="/r/:name" element={<CommunityPage />} />
-        <Route path="/r/:name/mod" element={<ModToolsPage />} />
-        <Route path="/r/:name/posts/:postId" element={<PostDetailPage />} />
+        <Route path="/r/:name" element={<CommunityRoute page={CommunityPage} />} />
+        <Route path="/r/:name/mod" element={<CommunityRoute page={ModToolsPage} />} />
+        <Route path="/r/:name/posts/:postId" element={<CommunityRoute page={PostDetailPage} />} />
         <Route path="/submit" element={<SubmitPostPage />} />
         <Route path="/r/:name/submit" element={<SubmitPostPage />} />
         <Route path="/u/:username" element={<UserProfilePage />} />

@@ -56,7 +56,7 @@ function isUserModerator(community, userId) {
   if (!community || !userId || !Array.isArray(community.moderators)) {
     return false;
   }
-  return community.moderators.some((m) => (m && m._id ? m._id.toString() : m.toString()) === userId);
+  return community.moderators.some((m) => m && String(m._id || m) === userId);
 }
 
 function tryCreateNotification(payload) {
@@ -129,7 +129,7 @@ function serializeCommunity(
     bannerUrl: community.bannerFileId ? `/api/media/${community.bannerFileId}` : null,
     creator: community.creator || null,
     moderators: Array.isArray(community.moderators)
-      ? community.moderators.map((m) => (m && m._id ? m._id.toString() : m.toString()))
+      ? community.moderators.filter(Boolean).map((m) => String(m._id || m))
       : [],
     rules: Array.isArray(community.rules) ? community.rules : [],
     flairs: Array.isArray(community.flairs) ? community.flairs : [],
@@ -146,7 +146,7 @@ function serializeCommunity(
 
   if (includeBanDetails) {
     payload.bannedUsers = Array.isArray(community.bannedUsers)
-      ? community.bannedUsers.map((u) => (u && u._id ? u._id.toString() : u.toString()))
+      ? community.bannedUsers.filter(Boolean).map((u) => String(u._id || u))
       : [];
     payload.bannedUserDetails = Array.isArray(community.bannedUsers)
       ? community.bannedUsers
@@ -281,20 +281,20 @@ const createCommunity = asyncHandler(async (req, res) => {
       uploadedIds.push(bannerFileId);
     }
 
-    const community = await Community.create({
-      name,
-      nameLower,
-      description,
-      iconFileId,
-      bannerFileId,
-      creator: req.user._id,
-      moderators: [req.user._id],
-      memberCount: 1,
-    });
-
-    await CommunityMember.create({
-      community: community._id,
-      user: req.user._id,
+    const community = await mongoose.connection.transaction(async (session) => {
+      const created = new Community({
+        name,
+        nameLower,
+        description,
+        iconFileId,
+        bannerFileId,
+        creator: req.user._id,
+        moderators: [req.user._id],
+        memberCount: 1,
+      });
+      await created.save({ session });
+      await CommunityMember.create([{ community: created._id, user: req.user._id }], { session });
+      return created;
     });
 
     return res.status(201).json({
@@ -371,7 +371,7 @@ const joinCommunity = asyncHandler(async (req, res) => {
 
     const isBanned =
       Array.isArray(community.bannedUsers) &&
-      community.bannedUsers.some((id) => id.toString() === req.user.id);
+      community.bannedUsers.some((id) => String(id) === req.user.id);
     if (isBanned) {
       throw new AppError(
         `You are banned from r/${community.name}.`,
@@ -432,7 +432,7 @@ const leaveCommunity = asyncHandler(async (req, res) => {
 
   const result = await runCommunityTransaction(async (session) => {
     const community = await Community.findOne({ nameLower })
-      .select('_id name memberCount')
+      .select('_id name memberCount moderators')
       .session(session);
 
     if (!community) {
@@ -443,27 +443,17 @@ const leaveCommunity = asyncHandler(async (req, res) => {
       { community: community._id, user: req.user._id },
       { session }
     );
-
-    if (!deleted) {
-      return {
-        community: community.name,
-        isMember: false,
-        wasMember: false,
-        memberCount: Math.max(0, Number(community.memberCount) || 0),
-      };
+    // Membership is independent of moderation and ownership.
+    if (deleted && community.memberCount > 0) {
+      await Community.updateOne({ _id: community._id }, { $inc: { memberCount: -1 } }, { session });
     }
-
-    const updated = await Community.findOneAndUpdate(
-      { _id: community._id, memberCount: { $gt: 0 } },
-      { $inc: { memberCount: -1 } },
-      { new: true, select: 'memberCount', session }
-    );
 
     return {
       community: community.name,
       isMember: false,
-      wasMember: true,
-      memberCount: Math.max(0, Number(updated ? updated.memberCount : 0) || 0),
+      isModerator: isUserModerator(community, req.user.id),
+      wasMember: Boolean(deleted),
+      memberCount: Math.max(0, community.memberCount - (deleted ? 1 : 0)),
     };
   });
 

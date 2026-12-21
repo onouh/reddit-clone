@@ -30,6 +30,7 @@ const commentSchema = new mongoose.Schema(
       required: true,
       maxlength: 10000,
     },
+    voteVersion: { type: Number, default: 0 },
     score: {
       type: Number,
       default: 0,
