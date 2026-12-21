@@ -1,121 +1,123 @@
-# Team Contributions & Code Walkthrough Notes (Deliverable 4)
-
-> **Human action required:** replace every `[Student Name]` / `[Student ID]` / `@[github-handle]` placeholder with the real team roster before submission, and confirm that each row matches the actual Git history. The Week 15 discussion is individual — everyone must be able to explain every file attributed to them.
+# Team Contributions & Code Walkthrough Notes
 
 ## 1. Roster & ownership matrix
 
 | Slot | Student name | Student ID | GitHub | Modules owned |
 | --- | --- | --- | --- | --- |
-| 1 · Tech lead / Auth | `[Student Name]` | `[Student ID]` | `@[handle]` | Auth, users, repo setup, deployment, reviews |
-| 2 · Communities & moderation | `[Student Name]` | `[Student ID]` | `@[handle]` | Communities, join/leave, search, moderation |
-| 3 · Posts, sorting & voting | `[Student Name]` | `[Student ID]` | `@[handle]` | Posts, feeds, pagination, **vote engine + stress tests** |
-| 4 · Comments & threads | `[Student Name]` | `[Student ID]` | `@[handle]` | Nested comments, materialised path, comment UI |
-| 5 · AI & API docs | `[Student Name]` | `[Student ID]` | `@[handle]` | AI summarization, thread TL;DR, mod-assist, Swagger/Postman |
-| 6 · UI & realtime chat | `[Student Name]` | `[Student ID]` | `@[handle]` | Reddit shell, themes, Socket.IO chat, notifications |
+| 1 · Tech lead, auth & deployment | Omar Ahmed Galal Nouh | 24P0271 | [@onouh](https://github.com/onouh) | Auth, profiles, GridFS media, root/server setup, **deployment** (Render, Docker Compose, Vercel) |
+| 2 · App shell & communities | Ahmed Mohamed Mosaad Mohamed Ali Hussein Shata | 24P0272 | [@shata-pepper](https://github.com/shata-pepper) | App shell, themes, client configs, communities, join/leave, reports & Mod Tools |
+| 3 · Posts & feeds | Amira Botros Enaam Shehata Henin | 24P0284 | [@Amirabotros](https://github.com/Amirabotros) | Posts, Home/Popular feeds, sorting, pagination, Markdown, submit post |
+| 4 · Voting, tests & chat | Youssef Samir Elsoukkary | 24P0335 | [@YouSokary](https://github.com/YouSokary) | **Concurrency-safe vote engine**, unit/integration/E2E tests, **real-time chat** |
+| 5 · Comments & notifications | Mennatallah Emad Salah Aly Elnaiad | 24P0249 | [@mennaelnaiad](https://github.com/mennaelnaiad) | Nested comment threads, comment UI, notifications |
+| 6 · AI, search & docs | Habiba Ahmed Kotb Metwally | 24P0196 | [@habibaQotb](https://github.com/habibaQotb) | AI summary & thread TL;DR, mod-assist, global search, Swagger/OpenAPI, Postman, DB schema, seed script |
 
 ## 2. Code ownership by file
 
-### Member 1 — Authentication, profiles, deployment
-- `server/src/models/User.js`
-- `server/src/controllers/authController.js`, `userController.js`
-- `server/src/middleware/auth.js`, `server/src/utils/tokens.js`
-- `server/src/config/env.js`, `server/src/config/db.js`, `server/src/index.js`
-- `client/src/context/AuthContext.jsx`, `client/src/pages/Login.jsx`, `Register.jsx`, `Profile.jsx`
-- `client/src/lib/api.js` (token refresh), `render.yaml`, `client/vercel.json`, `.env.example`
+### Member 1 — Auth, profiles, media & deployment (Omar)
+- Root: `.env.example`, `.gitignore`, `.prettierrc`, `package.json`, `README.md`
+- Deployment: `render.yaml`, `docker-compose.yml`, `client/vercel.json`, `docs/DEPLOYMENT.md`
+- `server/package.json`, `server/eslint.config.js`, `server/src/{index,app}.js`, `server/src/routes/index.js`
+- `server/src/config/{env,db}.js`, `server/src/middleware/{auth,upload,validate,errorHandler}.js`
+- `server/src/models/User.js`, `server/src/services/gridfsService.js`
+- `server/src/controllers/{auth,user,media}Controller.js`, `server/src/routes/{auth,user,media}Routes.js`
+- `client/src/api/{client,authApi,userApi}.js`, `client/src/context/AuthContext.jsx`
+- `client/src/components/auth/AuthModal.jsx`, `client/src/components/common/{Avatar.jsx,formatUtils.js}`
+- `client/src/components/user/{EditProfileModal,ProfileSidebarCard}.jsx`, `client/src/pages/UserProfilePage.jsx`
 
 **Walkthrough prompts**
-1. Why is the access token kept in memory while the refresh token is an HTTP-only cookie? What changes when the SPA and API are on different domains?
-2. Trace a request from `api()` through the 401 interceptor to `/auth/refresh` and back.
-3. Where is bcrypt used, and why is `passwordHash` `select: false`?
-4. How does the app behave if the MongoDB deployment is not a replica set?
+1. Why is the 15-minute access token kept in memory while the 7-day refresh token is an HttpOnly cookie? What changes when the client and API are on different domains?
+2. Trace a 401 through the single-flight refresh in `client.js` to `POST /api/auth/refresh` and back.
+3. How does `refreshTokenVersion` revoke every session on logout, and why is `passwordHash` `select: false`?
+4. How does the magic-byte check in `upload.js` block an SVG renamed to `.png`, and why is media served with `nosniff`?
+5. What does each deployment file (`render.yaml`, `docker-compose.yml`, `vercel.json`) configure?
 
-### Member 2 — Communities, search & moderation
-- `server/src/models/Community.js`, `Membership.js`, `Report.js`
-- `server/src/controllers/communityController.js`, `searchController.js`, `moderationController.js`
-- `server/src/routes/communityRoutes.js`
-- `client/src/pages/Community.jsx`, `CreateCommunity.jsx`, `Search.jsx`
-- `client/src/components/SearchBar.jsx`, `JoinButton.jsx`, `RightRail.jsx`
-
-**Walkthrough prompts**
-1. Walk through the transaction that creates a community, its first membership and `memberCount = 1`.
-2. Why does a concurrent double-join produce one 200 and two 409s instead of `memberCount = 3`?
-3. How does the typeahead query stay fast, and how is the user's search term protected from regex injection?
-4. What happens to a banned user who is already a member?
-
-### Member 3 — Posts, feeds & the voting engine
-- `server/src/models/Post.js`, `Vote.js`
-- `server/src/controllers/postController.js`, `voteController.js`
-- `server/src/services/postService.js`, `voteService.js`
-- `server/src/routes/postRoutes.js`
-- `server/tests/vote.concurrency.test.js`
-- `client/src/components/PostCard.jsx`, `VoteButtons.jsx`, `SortBar.jsx`, `PostList.jsx`
-- `docs/database-schema.md`
+### Member 2 — App shell, communities & moderation (Ahmed)
+- Client configs: `client/package.json`, `client/eslint.config.js`, `client/index.html`, `client/postcss.config.js`, `client/tailwind.config.js`, `client/vite.config.js`
+- `client/src/{main.jsx,App.jsx}`, `client/src/styles/{index,tokens}.css`, `client/src/context/ThemeContext.jsx`
+- `client/src/components/common/{Modal,Toast}.jsx`, `client/src/components/layout/{AppShell,Header,LeftSidebar,RightRail}.jsx`
+- `server/src/models/{Community,CommunityMember,Report}.js`, `server/src/controllers/{community,report}Controller.js`, `server/src/routes/{community,report}Routes.js`
+- `client/src/api/{communityApi,reportApi}.js`
+- `client/src/components/community/{CommunityInfoCard,CreateCommunityModal,PopularCommunitiesCard,ReportModal}.jsx`
+- `client/src/pages/{CommunityPage,ExploreCommunitiesPage,ModToolsPage}.jsx`, `docs/REA_UI_AUDIT.md`
 
 **Walkthrough prompts**
-1. Reproduce the vote delta table for `+1 → -1` and `+1 → +1`; why are the deltas `-2` and `-1`?
-2. Why is a unique compound index not sufficient on its own? Why is a transaction not sufficient without `$inc`?
-3. Which errors are retried, and why is retrying a `DuplicateKeyError` inside a transaction correct here?
-4. Explain how the 20-request same-user storm can end at any score, yet still be correct.
-5. What does “Hot” do differently from “Top”, and what are its scaling limits?
+1. How do the CSS-variable tokens in `tokens.css` implement light/dark mode, and how is the theme remembered?
+2. Walk through join/leave: how do the unique `{ community, user }` index and the transaction keep `memberCount` exact under concurrent clicks?
+3. How does the creator become a moderator, and where are mod-only actions checked?
+4. Trace a report from `ReportModal` to the Mod Tools queue to its resolution.
+5. How does `AppShell` build the responsive 3-column layout?
 
-### Member 4 — Nested comments & comment voting
-- `server/src/models/Comment.js`
-- `server/src/controllers/commentController.js`
-- `server/src/services/commentTree.js`
-- `client/src/components/CommentTree.jsx`, `CommentForm.jsx`
-- `client/src/pages/PostDetail.jsx` (comment section)
-
-**Walkthrough prompts**
-1. How do `ancestors` and `depth` make the tree fetch one indexed query instead of N+1 recursion?
-2. Why are deleted leaf comments pruned while deleted parents remain as `[deleted]`?
-3. How are comment votes routed through the same engine as posts, and where does comment karma change?
-4. How does the recursive UI stop at depth 25, and how does collapse work?
-5. Why increment `commentCount` in the same transaction as comment creation?
-
-### Member 5 — AI features & API documentation
-- `server/src/services/aiService.js`
-- `server/src/controllers/aiController.js`; `summarize` in `postController.js`; `modCheck` in `moderationController.js`
-- `server/src/docs/openapi.js`, `export-openapi.js`
-- `server/docs/openapi.json`, `server/docs/postman_collection.json`
-- `client` AI summary/TL;DR surfaces (`PostCard.jsx`, `PostDetail.jsx`)
+### Member 3 — Posts, feeds, sorting & pagination (Amira)
+- `server/src/models/Post.js`, `server/src/utils/{hotScore,pagination}.js`
+- `server/src/controllers/postController.js`, `server/src/routes/postRoutes.js`
+- `client/src/api/postApi.js`, `client/src/components/common/{Markdown.jsx,recentHistory.js}`
+- `client/src/components/post/{PaginationBar,PostCard,RecentPostsCard,SortBar}.jsx`
+- `client/src/pages/{FeedPage,SubmitPostPage}.jsx`
 
 **Walkthrough prompts**
-1. Walk through the cache check (`contentHash`) and what invalidates a summary when a post is edited.
-2. What does the app do when `AI_API_KEY` is missing or the provider times out? Show the fallback path.
-3. How is prompt injection from post content mitigated?
-4. What rate limit applies to AI endpoints, and how is the key kept out of the browser?
-5. Where does the thread digest cache live, and what key does it use?
+1. Explain the `hotScore` formula: why a logarithm of the score, and what the time term does.
+2. What do Hot, New and Top each sort by, and which compound index serves each?
+3. How do the Home and Popular feed queries differ?
+4. How is Markdown rendered safely (sanitization, allowed URL schemes)?
+5. Why is post delete an atomic `findOneAndDelete`, and how is the author's karma rolled back?
 
-### Member 6 — UI system, realtime chat & notifications
-- `client/src/components/Navbar.jsx`, `Sidebar.jsx`, `Layout.jsx`, `ChatDrawer.jsx`, `ChatParts.jsx`, `NotificationsMenu.jsx`
-- `client/src/pages/Chat.jsx`; `client/src/context/ChatContext.jsx`, `SocketContext.jsx`, `ThemeContext.jsx`
-- `client/src/index.css`, `tailwind.config.js`
-- `server/src/sockets/index.js`, `server/src/services/chatService.js`, `notificationService.js`
-- `server/src/models/Conversation.js`, `Message.js`, `Notification.js`
+### Member 4 — Concurrency-safe voting, tests & real-time chat (Youssef)
+- Voting: `server/src/models/Vote.js`, `server/src/services/voteService.js`, `server/src/controllers/voteController.js`, `server/src/routes/voteRoutes.js`, `client/src/api/voteApi.js`, `client/src/components/post/VotePill.jsx`
+- Tests: `server/tests/{voting.concurrency,api.integration}.test.js`, `playwright.config.js`, `e2e/{helpers,reddit-clone.spec}.js`
+- Chat: `server/src/models/{Conversation,Message}.js`, `server/src/services/chatService.js`, `server/src/controllers/chatController.js`, `server/src/routes/chatRoutes.js`, `server/src/socket/chatSocket.js`, `client/src/api/chatApi.js`, `client/src/context/ChatContext.jsx`, `client/src/components/chat/ChatDrawer.jsx`, `client/src/pages/ChatPage.jsx`
 
 **Walkthrough prompts**
-1. How does the Socket.IO handshake authenticate, and what happens to an expired token?
-2. Trace a message from composer → socket ack → MongoDB → conversation room + each participant’s user room → React state.
-3. How are unread counts computed, and how do they reset?
-4. Why are `typing:*` events broadcast to the room but not persisted?
-5. How do the light/dark tokens map to Reddit’s palette, and how is the theme persisted before React boots?
+1. Build the vote delta table (`none → +1`, `+1 → -1`, `+1 → 0`). Why is a flip `±2`?
+2. Why is a unique `{ user, targetType, targetId }` index not enough on its own, and what does the snapshot transaction add?
+3. Which errors are retried (`WriteConflict`, `11000`, transient transaction errors), and why is retrying safe?
+4. What do the 25-conflicting-votes and 50-user storm tests assert, and why does `MongoMemoryReplSet` matter?
+5. How does the Socket.IO handshake authenticate, and how does `participantsKey` guarantee one DM room per pair?
+
+### Member 5 — Comments, nested threads & notifications (Mennatallah)
+- `server/src/models/{Comment,Notification}.js`
+- `server/src/services/{commentTreeService,notificationService}.js`
+- `server/src/controllers/{comment,notification}Controller.js`, `server/src/routes/{comment,notification}Routes.js`
+- `client/src/api/{commentApi,notificationApi}.js`, `client/src/context/NotificationContext.jsx`
+- `client/src/components/comment/{CommentComposer,CommentNode}.jsx`, `client/src/pages/PostDetailPage.jsx`
+
+**Walkthrough prompts**
+1. How do `parentComment` and `depth` let the whole thread load in one indexed query instead of N+1?
+2. How does the `O(N)` tree builder work, and what does the 3-color cycle check protect against?
+3. Why do `[deleted]` and `[removed by moderator]` stubs keep their child replies?
+4. Why must `commentCount` be decremented atomically?
+5. Trace a reply notification from creation to the `notification:new` event in the recipient's browser.
+
+### Member 6 — AI summarization, search, API/DB docs & seed (Habiba)
+- `server/src/services/aiService.js`, `client/src/components/post/AiSummaryBox.jsx`
+- `server/src/controllers/searchController.js`, `server/src/routes/searchRoutes.js`, `client/src/api/searchApi.js`
+- `client/src/components/layout/SearchBar.jsx`, `client/src/pages/SearchResultsPage.jsx`
+- `server/src/config/swagger.js`, `server/docs/openapi.yaml`, `docs/reddit-clone.postman_collection.json`
+- `docs/{database-schema.md,database-schema.svg}`, `scripts/render-schema.mjs`
+- `server/src/seeds/seed.js`, `docs/{CONTRIBUTIONS.md,DISCUSSION_GUIDE.md}`
+
+**Walkthrough prompts**
+1. Walk through the SHA-256 cache check and what invalidates a summary when a post is edited.
+2. What happens when `GEMINI_API_KEY` is missing or the provider times out? Show the fallback chain.
+3. How is prompt injection from post content mitigated, and why is the AI output XSS-safe?
+4. How is search protected from regex injection and ReDoS, and how does the community scope chip work?
+5. What makes the seed script idempotent, and how does it reconcile scores and karma?
 
 ## 3. Shared responsibilities
 
 | Area | Primary | Reviewer |
 | --- | --- | --- |
-| `.env.example` / secret hygiene | Member 1 | Member 5 |
-| OpenAPI ↔ route parity | Member 5 | Member 3 |
-| Seed demo data (`server/src/seed.js`) | Member 6 | Member 2 |
-| Concurrency sign-off log | Member 3 | Member 1 |
-| Cross-device UI audit | Member 6 | Member 4 |
+| `.env.example` / secret hygiene | Member 1 | Member 6 |
+| OpenAPI ↔ route parity | Member 6 | Member 3 |
+| Seed demo data (`server/src/seeds/seed.js`) | Member 6 | Member 2 |
+| Concurrency sign-off (voting & membership) | Member 4 | Member 2 |
+| Cross-device UI audit (light/dark, mobile) | Member 2 | Member 5 |
 
-## 4. Verification log (fill after the Week 14 run)
+## 4. Verification log
 
-- [ ] `npm test` passes locally (paste the Vitest output / CI link): `[link or date]`
-- [ ] Concurrent-vote stress test executed against staging Atlas: `[date · result]`
-- [ ] Every Swagger endpoint exercised against staging: `[date · notes]`
-- [ ] Deployed URL tested on desktop + mobile, light + dark: `[URL · browsers]`
+- [ ] `npm test` passes locally (paste the test output / CI link): `[link or date]`
+- [ ] Concurrency tests executed: `[date · result]`
+- [ ] Every Swagger endpoint exercised against the deployed API: `[date · notes]`
+- [ ] Deployed URL tested on desktop + mobile, light + dark: `https://threadit-zeta.vercel.app/ · [browsers]`
 
 ## 5. Academic integrity note
 
