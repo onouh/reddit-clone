@@ -1,216 +1,607 @@
-import mongoose from 'mongoose';
-import { Community } from '../models/Community.js';
-import { Membership } from '../models/Membership.js';
-import { User } from '../models/User.js';
-import { ApiError, asyncHandler, escapeRegex } from '../utils/http.js';
-import { serializeCommunity, serializeUser } from '../utils/serializers.js';
+const mongoose = require('mongoose');
+const Community = require('../models/Community');
+const CommunityMember = require('../models/CommunityMember');
+const Post = require('../models/Post');
+const User = require('../models/User');
+const { uploadBuffer, deleteFileById } = require('../services/gridfsService');
+const { isRetryableVoteError } = require('../services/voteService');
+const { parsePagination, buildPagination } = require('../utils/pagination');
+const { AppError, asyncHandler } = require('../middleware/errorHandler');
 
-const findCommunity = async (name) => {
-  const community = await Community.findOne({ name: String(name).toLowerCase() }).populate(
-    'moderators',
-    'username displayName avatarUrl postKarma commentKarma createdAt',
-  );
-  if (!community) throw new ApiError(404, 'Community not found');
-  return community;
-};
+const MAX_TXN_RETRIES = 8;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
-const isModerator = (community, userId) =>
-  Boolean(userId) && community.moderators.some((mod) => String(mod._id || mod) === String(userId));
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-export const createCommunity = asyncHandler(async (req, res) => {
-  const { name, title, description, iconUrl, bannerUrl, rules, flairs } = req.body;
+async function runCommunityTransaction(workFn) {
+  const txOptions = {
+    readPreference: 'primary',
+    readConcern: { level: 'snapshot' },
+    writeConcern: { w: 'majority' },
+  };
 
-  const exists = await Community.exists({ name });
-  if (exists) throw new ApiError(409, 'That community name is already taken');
+  let lastErr = null;
+  for (let attempt = 0; attempt < MAX_TXN_RETRIES; attempt += 1) {
+    const session = await mongoose.startSession();
+    try {
+      let output;
+      await session.withTransaction(async () => {
+        output = await workFn(session);
+      }, txOptions);
+      return output;
+    } catch (err) {
+      lastErr = err;
+      if (isRetryableVoteError(err) && attempt < MAX_TXN_RETRIES - 1) {
+        await sleep(15 * (attempt + 1) + Math.floor(Math.random() * 25));
+        continue;
+      }
+      if (isRetryableVoteError(err)) {
+        throw new AppError(
+          'Could not complete community membership update due to concurrent updates. Please try again.',
+          409,
+          'MEMBERSHIP_CONFLICT'
+        );
+      }
+      throw err;
+    } finally {
+      await session.endSession();
+    }
+  }
+  throw lastErr;
+}
 
-  const session = await mongoose.startSession();
-  let community;
+function isUserModerator(community, userId) {
+  if (!community || !userId || !Array.isArray(community.moderators)) {
+    return false;
+  }
+  return community.moderators.some((m) => (m && m._id ? m._id.toString() : m.toString()) === userId);
+}
+
+function tryCreateNotification(payload) {
   try {
-    await session.withTransaction(async () => {
-      const [created] = await Community.create(
-        [
-          {
-            name,
-            title: title || name,
-            description: description || '',
-            iconUrl: iconUrl || '',
-            bannerUrl: bannerUrl || '',
-            rules: rules || [],
-            flairs: flairs || [],
-            creatorId: req.user._id,
-            moderators: [req.user._id],
-            memberCount: 1,
-          },
-        ],
-        { session },
-      );
-      community = created;
-      await Membership.create([{ userId: req.user._id, communityId: created._id }], { session });
-    });
-  } finally {
-    await session.endSession();
+    const notificationService = require('../services/notificationService');
+    if (notificationService && typeof notificationService.createNotification === 'function') {
+      notificationService.createNotification(payload).catch((err) => {
+        console.warn('[communityController] Notification failed:', err?.message || 'error');
+      });
+    }
+  } catch {
+    // notificationService may not be loaded yet in partial environments
   }
+}
 
-  await community.populate('moderators', 'username displayName avatarUrl postKarma commentKarma createdAt');
-  res.status(201).json({
-    community: serializeCommunity(community, {
-      isMember: true,
-      isModerator: true,
-      moderators: community.moderators.map(serializeUser),
-    }),
+function sanitizeRulesInput(rawRules) {
+  if (!Array.isArray(rawRules)) {
+    throw new AppError('rules must be an array.', 400, 'VALIDATION_ERROR');
+  }
+  if (rawRules.length > 15) {
+    throw new AppError('A community may have at most 15 rules.', 400, 'VALIDATION_ERROR');
+  }
+  return rawRules.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw new AppError('Each rule must be an object with a title.', 400, 'VALIDATION_ERROR');
+    }
+    const title = String(item.title || '').trim().slice(0, 120);
+    if (!title) {
+      throw new AppError('Each rule must have a non-empty title.', 400, 'VALIDATION_ERROR');
+    }
+    const description = item.description !== undefined ? String(item.description).trim().slice(0, 500) : '';
+    return { title, description };
   });
-});
+}
 
-export const listCommunities = asyncHandler(async (req, res) => {
-  const limit = Math.min(50, Number(req.query.limit) || 20);
-  const query = {};
-
-  if (req.query.mine === 'true' && req.user) {
-    const memberships = await Membership.find({ userId: req.user._id }).select('communityId').lean();
-    query._id = { $in: memberships.map((membership) => membership.communityId) };
+function sanitizeFlairsInput(rawFlairs) {
+  if (!Array.isArray(rawFlairs)) {
+    throw new AppError('flairs must be an array.', 400, 'VALIDATION_ERROR');
   }
-  if (req.query.q) {
-    const regex = new RegExp(escapeRegex(req.query.q), 'i');
-    query.$or = [{ name: regex }, { description: regex }];
+  if (rawFlairs.length > 20) {
+    throw new AppError('A community may have at most 20 flairs.', 400, 'VALIDATION_ERROR');
+  }
+  return rawFlairs.map((item) => {
+    if (!item || typeof item !== 'object') {
+      throw new AppError('Each flair must be an object with text.', 400, 'VALIDATION_ERROR');
+    }
+    const text = String(item.text || '').trim().slice(0, 32);
+    if (!text) {
+      throw new AppError('Each flair must have non-empty text.', 400, 'VALIDATION_ERROR');
+    }
+    const rawColor = String(item.color || '#0045AC').trim();
+    const color = HEX_COLOR_RE.test(rawColor) ? rawColor : '#0045AC';
+    return { text, color };
+  });
+}
+
+function serializeCommunity(
+  community,
+  { isMember = false, isModerator = false, postCount = undefined, includeBanDetails = false } = {}
+) {
+  const id = community._id ? community._id.toString() : community.id;
+  const payload = {
+    _id: community._id,
+    id,
+    name: community.name,
+    description: community.description || '',
+    iconFileId: community.iconFileId || null,
+    bannerFileId: community.bannerFileId || null,
+    iconUrl: community.iconFileId ? `/api/media/${community.iconFileId}` : null,
+    bannerUrl: community.bannerFileId ? `/api/media/${community.bannerFileId}` : null,
+    creator: community.creator || null,
+    moderators: Array.isArray(community.moderators)
+      ? community.moderators.map((m) => (m && m._id ? m._id.toString() : m.toString()))
+      : [],
+    rules: Array.isArray(community.rules) ? community.rules : [],
+    flairs: Array.isArray(community.flairs) ? community.flairs : [],
+    memberCount: Math.max(0, Number(community.memberCount) || 0),
+    isMember: Boolean(isMember),
+    isModerator: Boolean(isModerator),
+    createdAt: community.createdAt,
+    updatedAt: community.updatedAt,
+  };
+
+  if (postCount !== undefined) {
+    payload.postCount = postCount;
   }
 
-  const communities = await Community.find(query)
-    .sort({ memberCount: -1, createdAt: -1 })
-    .limit(limit)
-    .select('name title description iconUrl bannerUrl memberCount createdAt');
+  if (includeBanDetails) {
+    payload.bannedUsers = Array.isArray(community.bannedUsers)
+      ? community.bannedUsers.map((u) => (u && u._id ? u._id.toString() : u.toString()))
+      : [];
+    payload.bannedUserDetails = Array.isArray(community.bannedUsers)
+      ? community.bannedUsers
+          .filter((u) => u && typeof u === 'object' && u.username)
+          .map((u) => ({
+            _id: u._id,
+            id: u._id.toString(),
+            username: u.username,
+            displayName: u.displayName || u.username,
+            avatarFileId: u.avatarFileId || null,
+          }))
+      : [];
+  }
 
-  res.json({ items: communities.map((community) => serializeCommunity(community)) });
-});
+  return payload;
+}
 
-export const getCommunity = asyncHandler(async (req, res) => {
-  const community = await findCommunity(req.params.name);
-  const [member, moderator] = await Promise.all([
-    req.user ? Membership.exists({ userId: req.user._id, communityId: community._id }) : false,
-    Promise.resolve(isModerator(community, req.user?.id)),
+async function fetchPopulatedCommunityForMod(communityId, viewerId) {
+  const fresh = await Community.findById(communityId)
+    .populate('creator', '_id username displayName avatarFileId')
+    .populate('moderators', '_id username displayName avatarFileId')
+    .populate('bannedUsers', '_id username displayName avatarFileId')
+    .lean();
+
+  const [postCount, membership] = await Promise.all([
+    Post.countDocuments({ community: fresh._id, status: 'active' }),
+    CommunityMember.findOne({ community: fresh._id, user: viewerId }).select('_id').lean(),
   ]);
 
-  res.json({
-    community: serializeCommunity(community, {
-      isMember: Boolean(member),
-      isModerator: Boolean(moderator),
-      moderators: community.moderators.map(serializeUser),
-      isBanned: req.user
-        ? community.bannedUsers.some((id) => String(id) === String(req.user._id))
-        : false,
-    }),
+  const serialized = serializeCommunity(fresh, {
+    isMember: Boolean(membership),
+    isModerator: true,
+    postCount,
+    includeBanDetails: true,
+  });
+  serialized.moderatorDetails = Array.isArray(fresh.moderators) ? fresh.moderators.filter(Boolean) : [];
+  return serialized;
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const listCommunities = asyncHandler(async (req, res) => {
+  const { page, limit, skip } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+  const sortParam = String(req.query.sort || 'popular').toLowerCase();
+  const q = String(req.query.q || '').trim();
+  const filter = {};
+  if (q) {
+    const safeRegex = { $regex: escapeRegex(q), $options: 'i' };
+    filter.$or = [{ name: safeRegex }, { description: safeRegex }];
+  }
+  const sortSpec =
+    sortParam === 'new'
+      ? { createdAt: -1 }
+      : sortParam === 'name'
+        ? { nameLower: 1 }
+        : { memberCount: -1, createdAt: -1 };
+
+  const [communities, totalItems] = await Promise.all([
+    Community.find(filter)
+      .sort(sortSpec)
+      .skip(skip)
+      .limit(limit)
+      .select('_id name description iconFileId bannerFileId creator moderators rules flairs memberCount createdAt updatedAt')
+      .lean(),
+    Community.countDocuments(filter),
+  ]);
+
+  let membershipSet = new Set();
+  const userId = req.user ? req.user.id : null;
+
+  if (userId && communities.length > 0) {
+    const communityIds = communities.map((c) => c._id);
+    const memberships = await CommunityMember.find({
+      user: userId,
+      community: { $in: communityIds },
+    })
+      .select('community')
+      .lean();
+    membershipSet = new Set(memberships.map((m) => m.community.toString()));
+  }
+
+  const items = communities.map((community) => {
+    const communityId = community._id.toString();
+    return serializeCommunity(community, {
+      isMember: membershipSet.has(communityId),
+      isModerator: userId ? isUserModerator(community, userId) : false,
+    });
+  });
+
+  return res.status(200).json({
+    items,
+    pagination: buildPagination(page, limit, totalItems),
   });
 });
 
-export const updateCommunity = asyncHandler(async (req, res) => {
-  const community = await findCommunity(req.params.name);
-  if (!isModerator(community, req.user._id)) {
-    throw new ApiError(403, 'Only moderators can edit this community');
+const createCommunity = asyncHandler(async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  const description =
+    req.body.description !== undefined ? String(req.body.description).trim().slice(0, 500) : '';
+  const nameLower = name.toLowerCase();
+
+  const existing = await Community.findOne({ nameLower }).select('_id').lean();
+  if (existing) {
+    throw new AppError(`Community r/${name} already exists.`, 409, 'COMMUNITY_EXISTS');
   }
 
-  const { title, description, iconUrl, bannerUrl, rules, flairs } = req.body;
-  if (title !== undefined) community.title = title;
-  if (description !== undefined) community.description = description;
-  if (iconUrl !== undefined) community.iconUrl = iconUrl;
-  if (bannerUrl !== undefined) community.bannerUrl = bannerUrl;
-  if (rules !== undefined) community.rules = rules;
-  if (flairs !== undefined) community.flairs = flairs;
-  await community.save();
-  await community.populate('moderators', 'username displayName avatarUrl postKarma commentKarma createdAt');
+  const uploadedIds = [];
+  let iconFileId = null;
+  let bannerFileId = null;
 
-  res.json({
-    community: serializeCommunity(community, {
+  try {
+    const iconFile = req.files?.icon?.[0] || null;
+    const bannerFile = req.files?.banner?.[0] || null;
+
+    if (iconFile && iconFile.buffer) {
+      iconFileId = await uploadBuffer(iconFile.buffer, {
+        filename: `community-icon-${nameLower}-${Date.now()}`,
+        contentType: iconFile.detectedMimeType || iconFile.mimetype,
+        metadata: { kind: 'community-icon', community: nameLower, owner: req.user.id },
+      });
+      uploadedIds.push(iconFileId);
+    }
+
+    if (bannerFile && bannerFile.buffer) {
+      bannerFileId = await uploadBuffer(bannerFile.buffer, {
+        filename: `community-banner-${nameLower}-${Date.now()}`,
+        contentType: bannerFile.detectedMimeType || bannerFile.mimetype,
+        metadata: { kind: 'community-banner', community: nameLower, owner: req.user.id },
+      });
+      uploadedIds.push(bannerFileId);
+    }
+
+    const community = await Community.create({
+      name,
+      nameLower,
+      description,
+      iconFileId,
+      bannerFileId,
+      creator: req.user._id,
+      moderators: [req.user._id],
+      memberCount: 1,
+    });
+
+    await CommunityMember.create({
+      community: community._id,
+      user: req.user._id,
+    });
+
+    return res.status(201).json({
+      community: serializeCommunity(community.toObject(), {
+        isMember: true,
+        isModerator: true,
+        postCount: 0,
+        includeBanDetails: true,
+      }),
+    });
+  } catch (err) {
+    for (const fileId of uploadedIds) {
+      deleteFileById(fileId).catch(() => {});
+    }
+    throw err;
+  }
+});
+
+const getCommunity = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
+  if (!nameLower) {
+    throw new AppError('Community name is required.', 400, 'VALIDATION_ERROR');
+  }
+
+  const community = await Community.findOne({ nameLower })
+    .populate('creator', '_id username displayName avatarFileId')
+    .populate('moderators', '_id username displayName avatarFileId')
+    .populate('bannedUsers', '_id username displayName avatarFileId')
+    .lean();
+
+  if (!community) {
+    throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+  }
+
+  const userId = req.user ? req.user.id : null;
+  const isMod = userId ? isUserModerator(community, userId) : false;
+
+  const [postCount, membership] = await Promise.all([
+    Post.countDocuments({ community: community._id, status: 'active' }),
+    userId
+      ? CommunityMember.findOne({ community: community._id, user: userId }).select('_id').lean()
+      : null,
+  ]);
+
+  const serialized = serializeCommunity(community, {
+    isMember: Boolean(membership),
+    isModerator: isMod,
+    postCount,
+    includeBanDetails: isMod,
+  });
+
+  serialized.moderatorDetails = Array.isArray(community.moderators)
+    ? community.moderators.filter(Boolean)
+    : [];
+
+  return res.status(200).json({ community: serialized });
+});
+
+/**
+ * ACID transaction-wrapped idempotent community join.
+ * Guarantees CommunityMember insert and memberCount increment commit atomically.
+ */
+const joinCommunity = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
+
+  const result = await runCommunityTransaction(async (session) => {
+    const community = await Community.findOne({ nameLower })
+      .select('_id name memberCount bannedUsers')
+      .session(session);
+
+    if (!community) {
+      throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+    }
+
+    const isBanned =
+      Array.isArray(community.bannedUsers) &&
+      community.bannedUsers.some((id) => id.toString() === req.user.id);
+    if (isBanned) {
+      throw new AppError(
+        `You are banned from r/${community.name}.`,
+        403,
+        'BANNED_FROM_COMMUNITY'
+      );
+    }
+
+    const existing = await CommunityMember.findOne({
+      community: community._id,
+      user: req.user._id,
+    })
+      .select('_id')
+      .session(session);
+
+    if (existing) {
+      return {
+        community: community.name,
+        isMember: true,
+        alreadyMember: true,
+        memberCount: Math.max(0, Number(community.memberCount) || 0),
+      };
+    }
+
+    await CommunityMember.create(
+      [
+        {
+          community: community._id,
+          user: req.user._id,
+        },
+      ],
+      { session }
+    );
+
+    const updated = await Community.findByIdAndUpdate(
+      community._id,
+      { $inc: { memberCount: 1 } },
+      { new: true, select: 'memberCount', session }
+    );
+
+    return {
+      community: community.name,
       isMember: true,
-      isModerator: true,
-      moderators: community.moderators.map(serializeUser),
-    }),
+      alreadyMember: false,
+      memberCount: Math.max(0, Number(updated ? updated.memberCount : community.memberCount + 1) || 0),
+    };
   });
+
+  return res.status(200).json(result);
 });
 
-export const joinCommunity = asyncHandler(async (req, res) => {
-  const community = await Community.findOne({ name: req.params.name.toLowerCase() });
-  if (!community) throw new ApiError(404, 'Community not found');
-  if (community.bannedUsers.some((id) => String(id) === String(req.user._id))) {
-    throw new ApiError(403, 'You are banned from this community');
-  }
+/**
+ * ACID transaction-wrapped idempotent community leave.
+ * Guarantees CommunityMember delete and memberCount decrement commit atomically without going negative.
+ */
+const leaveCommunity = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
 
-  const session = await mongoose.startSession();
-  let memberCount = community.memberCount;
-  try {
-    await session.withTransaction(async () => {
-      await Membership.create([{ userId: req.user._id, communityId: community._id }], { session });
-      const updated = await Community.findOneAndUpdate(
-        { _id: community._id },
-        { $inc: { memberCount: 1 } },
-        { new: true, session, projection: { memberCount: 1 } },
-      );
-      memberCount = updated.memberCount;
-    });
-  } catch (error) {
-    if (error.code === 11000) throw new ApiError(409, 'You are already a member');
-    throw error;
-  } finally {
-    await session.endSession();
-  }
+  const result = await runCommunityTransaction(async (session) => {
+    const community = await Community.findOne({ nameLower })
+      .select('_id name memberCount')
+      .session(session);
 
-  res.json({ isMember: true, memberCount });
-});
+    if (!community) {
+      throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+    }
 
-export const leaveCommunity = asyncHandler(async (req, res) => {
-  const community = await Community.findOne({ name: req.params.name.toLowerCase() });
-  if (!community) throw new ApiError(404, 'Community not found');
+    const deleted = await CommunityMember.findOneAndDelete(
+      { community: community._id, user: req.user._id },
+      { session }
+    );
 
-  const session = await mongoose.startSession();
-  let memberCount = community.memberCount;
-  try {
-    await session.withTransaction(async () => {
-      const removed = await Membership.deleteOne(
-        { userId: req.user._id, communityId: community._id },
-        { session },
-      );
-      if (removed.deletedCount === 0) throw new ApiError(400, 'You are not a member');
-      const updated = await Community.findOneAndUpdate(
-        { _id: community._id, memberCount: { $gt: 0 } },
-        { $inc: { memberCount: -1 } },
-        { new: true, session, projection: { memberCount: 1 } },
-      );
-      memberCount = updated?.memberCount ?? 0;
-    });
-  } finally {
-    await session.endSession();
-  }
+    if (!deleted) {
+      return {
+        community: community.name,
+        isMember: false,
+        wasMember: false,
+        memberCount: Math.max(0, Number(community.memberCount) || 0),
+      };
+    }
 
-  res.json({ isMember: false, memberCount });
-});
-
-export const banUser = asyncHandler(async (req, res) => {
-  const community = await findCommunity(req.params.name);
-  if (!isModerator(community, req.user._id)) throw new ApiError(403, 'Only moderators can ban users');
-
-  const target = await User.findOne({ username: req.body.username.toLowerCase() });
-  if (!target) throw new ApiError(404, 'User not found');
-  if (isModerator(community, target._id)) throw new ApiError(400, 'Cannot ban a moderator');
-
-  await Community.updateOne({ _id: community._id }, { $addToSet: { bannedUsers: target._id } });
-
-  // Removing the membership keeps memberCount consistent with banned access.
-  const removed = await Membership.deleteOne({ userId: target._id, communityId: community._id });
-  if (removed.deletedCount) {
-    await Community.updateOne(
+    const updated = await Community.findOneAndUpdate(
       { _id: community._id, memberCount: { $gt: 0 } },
       { $inc: { memberCount: -1 } },
+      { new: true, select: 'memberCount', session }
     );
+
+    return {
+      community: community.name,
+      isMember: false,
+      wasMember: true,
+      memberCount: Math.max(0, Number(updated ? updated.memberCount : 0) || 0),
+    };
+  });
+
+  return res.status(200).json(result);
+});
+
+const updateCommunitySettings = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
+  const community = await Community.findOne({ nameLower });
+  if (!community) {
+    throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+  }
+  if (!isUserModerator(community, req.user.id)) {
+    throw new AppError('Only community moderators can update settings.', 403, 'MOD_REQUIRED');
   }
 
-  res.json({ message: `${target.username} has been banned`, banned: true });
+  let changed = false;
+  if (req.body.description !== undefined) {
+    community.description = String(req.body.description).trim().slice(0, 500);
+    changed = true;
+  }
+  if (req.body.rules !== undefined) {
+    community.rules = sanitizeRulesInput(req.body.rules);
+    changed = true;
+  }
+  if (req.body.flairs !== undefined) {
+    community.flairs = sanitizeFlairsInput(req.body.flairs);
+    changed = true;
+  }
+
+  if (!changed) {
+    throw new AppError('Provide at least one field to update (description, rules, or flairs).', 400, 'VALIDATION_ERROR');
+  }
+
+  await community.save();
+  const serialized = await fetchPopulatedCommunityForMod(community._id, req.user.id);
+  return res.status(200).json({ community: serialized });
 });
 
-export const unbanUser = asyncHandler(async (req, res) => {
-  const community = await findCommunity(req.params.name);
-  if (!isModerator(community, req.user._id)) throw new ApiError(403, 'Only moderators can unban users');
+const banUser = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
+  const usernameLower = String(req.body.username || '').trim().replace(/^u\//i, '').toLowerCase();
+  if (!usernameLower) {
+    throw new AppError('Username is required.', 400, 'VALIDATION_ERROR');
+  }
 
-  const target = await User.findOne({ username: req.params.username.toLowerCase() });
-  if (!target) throw new ApiError(404, 'User not found');
+  const targetUser = await User.findOne({ usernameLower })
+    .select('_id username displayName')
+    .lean();
+  if (!targetUser) {
+    throw new AppError('User not found.', 404, 'USER_NOT_FOUND');
+  }
 
-  await Community.updateOne({ _id: community._id }, { $pull: { bannedUsers: target._id } });
-  res.json({ message: `${target.username} has been unbanned`, banned: false });
+  const communityDoc = await runCommunityTransaction(async (session) => {
+    const community = await Community.findOne({ nameLower })
+      .select('_id name moderators bannedUsers memberCount')
+      .session(session);
+    if (!community) {
+      throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+    }
+    if (!isUserModerator(community, req.user.id)) {
+      throw new AppError('Only community moderators can ban users.', 403, 'MOD_REQUIRED');
+    }
+    if (isUserModerator(community, targetUser._id.toString())) {
+      throw new AppError('Cannot ban a community moderator.', 400, 'CANNOT_BAN_MODERATOR');
+    }
+
+    await Community.updateOne(
+      { _id: community._id },
+      { $addToSet: { bannedUsers: targetUser._id } },
+      { session }
+    );
+
+    const removedMembership = await CommunityMember.findOneAndDelete(
+      { community: community._id, user: targetUser._id },
+      { session }
+    );
+    if (removedMembership) {
+      await Community.updateOne(
+        { _id: community._id, memberCount: { $gt: 0 } },
+        { $inc: { memberCount: -1 } },
+        { session }
+      );
+    }
+
+    return community;
+  });
+
+  tryCreateNotification({
+    recipient: targetUser._id,
+    actor: req.user._id,
+    type: 'mod_action',
+    title: `You were banned from r/${communityDoc.name}`,
+    body: `A moderator banned your account from posting, commenting, or joining r/${communityDoc.name}.`,
+    link: `/r/${communityDoc.name}`,
+  });
+
+  const serialized = await fetchPopulatedCommunityForMod(communityDoc._id, req.user.id);
+  return res.status(200).json({ community: serialized });
 });
+
+const unbanUser = asyncHandler(async (req, res) => {
+  const nameLower = String(req.params.name || '').trim().toLowerCase();
+  const usernameLower = String(req.params.username || '').trim().replace(/^u\//i, '').toLowerCase();
+
+  const [community, targetUser] = await Promise.all([
+    Community.findOne({ nameLower }).select('_id name moderators').lean(),
+    User.findOne({ usernameLower }).select('_id username').lean(),
+  ]);
+
+  if (!community) {
+    throw new AppError('Community not found.', 404, 'COMMUNITY_NOT_FOUND');
+  }
+  if (!isUserModerator(community, req.user.id)) {
+    throw new AppError('Only community moderators can unban users.', 403, 'MOD_REQUIRED');
+  }
+  if (!targetUser) {
+    throw new AppError('User not found.', 404, 'USER_NOT_FOUND');
+  }
+
+  await Community.updateOne(
+    { _id: community._id },
+    { $pull: { bannedUsers: targetUser._id } }
+  );
+
+  const serialized = await fetchPopulatedCommunityForMod(community._id, req.user.id);
+  return res.status(200).json({ community: serialized });
+});
+
+module.exports = {
+  runCommunityTransaction,
+  serializeCommunity,
+  listCommunities,
+  createCommunity,
+  getCommunity,
+  joinCommunity,
+  leaveCommunity,
+  updateCommunitySettings,
+  banUser,
+  unbanUser,
+};

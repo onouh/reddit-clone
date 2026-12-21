@@ -1,19 +1,78 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
 const reportSchema = new mongoose.Schema(
   {
-    reporterId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    targetId: { type: mongoose.Schema.Types.ObjectId, required: true },
-    targetType: { type: String, enum: ['post', 'comment'], required: true },
-    communityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Community', required: true },
-    reason: { type: String, required: true, maxlength: 300 },
-    status: { type: String, enum: ['open', 'resolved', 'dismissed'], default: 'open' },
-    resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    community: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Community',
+      required: true,
+      index: true,
+    },
+    reporter: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    targetType: {
+      type: String,
+      enum: ['Post', 'Comment'],
+      required: true,
+    },
+    targetId: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: true,
+      index: true,
+    },
+    reason: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: 3,
+      maxlength: 500,
+    },
+    status: {
+      type: String,
+      enum: ['open', 'resolved', 'dismissed'],
+      default: 'open',
+      index: true,
+    },
+    resolvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    resolutionAction: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 200,
+    },
+    aiAssistCache: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+    toJSON: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-reportSchema.index({ communityId: 1, status: 1, createdAt: -1 });
-reportSchema.index({ reporterId: 1, targetId: 1, targetType: 1 }, { unique: true });
+reportSchema.index({ community: 1, status: 1, createdAt: -1 });
+reportSchema.index({ targetType: 1, targetId: 1 });
 
-export const Report = mongoose.model('Report', reportSchema);
+module.exports = mongoose.models.Report || mongoose.model('Report', reportSchema);

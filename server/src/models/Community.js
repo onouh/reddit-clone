@@ -1,47 +1,141 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
-const ruleSchema = new mongoose.Schema(
+const ruleSubSchema = new mongoose.Schema(
   {
-    title: { type: String, required: true, trim: true, maxlength: 120 },
-    description: { type: String, trim: true, maxlength: 500, default: '' },
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: 1,
+      maxlength: 120,
+    },
+    description: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
   },
-  { _id: false },
+  { _id: false }
 );
 
-const flairSchema = new mongoose.Schema(
+const flairSubSchema = new mongoose.Schema(
   {
-    label: { type: String, required: true, trim: true, maxlength: 40 },
-    color: { type: String, default: '#FF4500', match: /^#[0-9a-fA-F]{6}$/ },
+    text: {
+      type: String,
+      required: true,
+      trim: true,
+      minlength: 1,
+      maxlength: 32,
+    },
+    color: {
+      type: String,
+      default: '#0045AC',
+      trim: true,
+      match: /^#[0-9a-fA-F]{6}$/,
+    },
   },
-  { _id: false },
+  { _id: false }
 );
 
 const communitySchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: [true, 'Community name is required'],
-      unique: true,
-      lowercase: true,
+      required: true,
       trim: true,
       minlength: 3,
       maxlength: 24,
-      match: [/^[a-z0-9_]+$/, 'Community name may only contain letters, numbers and underscores'],
+      match: /^[a-zA-Z0-9_]+$/,
     },
-    title: { type: String, trim: true, maxlength: 100, default: '' },
-    description: { type: String, trim: true, maxlength: 1000, default: '' },
-    iconUrl: { type: String, default: '' },
-    bannerUrl: { type: String, default: '' },
-    creatorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    moderators: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
-    rules: { type: [ruleSchema], default: [] },
-    flairs: { type: [flairSchema], default: [] },
-    bannedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
-    memberCount: { type: Number, default: 1, min: 0 },
+    nameLower: {
+      type: String,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
+      index: true,
+    },
+    description: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 500,
+    },
+    iconFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    bannerFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    creator: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
+    moderators: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
+    rules: {
+      type: [ruleSubSchema],
+      default: [],
+      validate: {
+        validator: (arr) => Array.isArray(arr) && arr.length <= 15,
+        message: 'A community may have at most 15 rules.',
+      },
+    },
+    flairs: {
+      type: [flairSubSchema],
+      default: [],
+      validate: {
+        validator: (arr) => Array.isArray(arr) && arr.length <= 20,
+        message: 'A community may have at most 20 flairs.',
+      },
+    },
+    bannedUsers: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+      },
+    ],
+    memberCount: {
+      type: Number,
+      default: 1,
+      min: 0,
+      index: true,
+    },
   },
-  { timestamps: true, toJSON: { virtuals: true } },
+  {
+    timestamps: true,
+    toJSON: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-communitySchema.index({ name: 'text', description: 'text' });
+communitySchema.pre('validate', function syncNameLower(next) {
+  if (this.name) {
+    this.nameLower = this.name.toLowerCase();
+  }
+  next();
+});
 
-export const Community = mongoose.model('Community', communitySchema);
+communitySchema.index({ memberCount: -1, createdAt: -1 });
+
+module.exports = mongoose.models.Community || mongoose.model('Community', communitySchema);

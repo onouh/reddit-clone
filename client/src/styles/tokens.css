@@ -1,0 +1,82 @@
+/* Shreddit Design Tokens — Light (default) & Dark ([data-theme="dark"])
+ * Refined from authenticated live https://www.reddit.com REA runtime audit.
+ */
+
+:root,
+[data-theme='light'] {
+  --bg-page: #ffffff;
+  --bg-weak: #f6f8f9;
+  --bg-rail-card: #f6f8f9;
+  --bg-pill: #e5ebee;
+  --bg-hover: #dbe4e9;
+  --bg-selected: #d2dce2;
+  --bg-modal: #ffffff;
+  --border-default: rgba(0, 0, 0, 0.12);
+  --border-weak: rgba(0, 0, 0, 0.08);
+  --text-strong: #0f1a1c;
+  --text-default: #1c1c1c;
+  --text-weak: #576f76;
+  --brand-orange: #ff4500;
+  --brand-cta: #d93900;
+  --brand-cta-hover: #ae2c00;
+  --comment-cta: #0045ac;
+  --vote-up: #ff4500;
+  --vote-down: #6a5cff;
+  --link-blue: #0045ac;
+  --btn-primary-bg: #0f1a1c;
+  --btn-primary-text: #ffffff;
+  --mod-green: #008a10;
+  --op-blue: #0045ac;
+
+  /* Derived elevation & chrome tokens */
+  --backdrop: rgba(15, 26, 28, 0.52);
+  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 4px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 12px 36px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(0, 0, 0, 0.08);
+  --shadow-drawer: 0 -2px 20px rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.2);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.35);
+  --shimmer-base: #e5ebee;
+  --shimmer-highlight: #f6f8f9;
+  --danger: #b42318;
+  --danger-bg: rgba(217, 57, 0, 0.1);
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bg-page: #0e1113;
+  --bg-weak: #181c1f;
+  --bg-rail-card: #04090a;
+  --bg-pill: #2a3236;
+  --bg-hover: #333d42;
+  --bg-selected: #3a454b;
+  --bg-modal: #181c1f;
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-weak: #1a282d;
+  --text-strong: #f2f4f5;
+  --text-default: #d7dadc;
+  --text-weak: #8ba2ad;
+  --brand-orange: #ff4500;
+  --brand-cta: #d93900;
+  --brand-cta-hover: #ae2c00;
+  --comment-cta: #115bca;
+  --vote-up: #ff4500;
+  --vote-down: #7193ff;
+  --link-blue: #629fff;
+  --btn-primary-bg: #f2f4f5;
+  --btn-primary-text: #0e1113;
+  --mod-green: #46d160;
+  --op-blue: #629fff;
+
+  /* Derived elevation & chrome tokens */
+  --backdrop: rgba(0, 0, 0, 0.72);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-drawer: 0 -2px 24px rgba(0, 0, 0, 0.55);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+  --shimmer-base: #22292d;
+  --shimmer-highlight: #2a3236;
+  --danger: #ff7a66;
+  --danger-bg: rgba(255, 69, 0, 0.16);
+  color-scheme: dark;
+}

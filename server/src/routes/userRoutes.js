@@ -1,23 +1,52 @@
-import { Router } from 'express';
-import {
+const express = require('express');
+const { body, param } = require('express-validator');
+const {
   getProfile,
-  getSavedPosts,
-  getUserComments,
   getUserPosts,
-  updateMe,
-} from '../controllers/userController.js';
-import { optionalAuth, requireAuth } from '../middleware/auth.js';
-import { validate } from '../middleware/validate.js';
-import { updateMeSchema } from '../validators/schemas.js';
+  getUserComments,
+  updateMyProfile,
+  getSavedPosts,
+} = require('../controllers/userController');
+const { requireAuth, optionalAuth } = require('../middleware/auth');
+const { upload, validateUploadedImages } = require('../middleware/upload');
+const validate = require('../middleware/validate');
 
-const router = Router();
+const router = express.Router();
 
-// Static paths must come before /:username.
+// Must come before /:username so "me" is not matched as a username parameter
 router.get('/me/saved', requireAuth, getSavedPosts);
-router.patch('/me', requireAuth, validate({ body: updateMeSchema }), updateMe);
+router.patch(
+  '/me',
+  requireAuth,
+  upload.single('avatar'),
+  validateUploadedImages,
+  [
+    body('displayName')
+      .optional()
+      .isString()
+      .withMessage('Display name must be a string.')
+      .trim()
+      .isLength({ max: 60 })
+      .withMessage('Display name cannot exceed 60 characters.'),
+    body('bio')
+      .optional()
+      .isString()
+      .withMessage('Bio must be a string.')
+      .trim()
+      .isLength({ max: 300 })
+      .withMessage('Bio cannot exceed 300 characters.'),
+  ],
+  validate,
+  updateMyProfile
+);
 
-router.get('/:username', optionalAuth, getProfile);
-router.get('/:username/posts', optionalAuth, getUserPosts);
-router.get('/:username/comments', optionalAuth, getUserComments);
+const usernameParam = param('username')
+  .trim()
+  .isLength({ min: 1, max: 30 })
+  .withMessage('Invalid username.');
 
-export default router;
+router.get('/:username', usernameParam, validate, getProfile);
+router.get('/:username/posts', optionalAuth, usernameParam, validate, getUserPosts);
+router.get('/:username/comments', optionalAuth, usernameParam, validate, getUserComments);
+
+module.exports = router;

@@ -1,39 +1,59 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
+const THEME_STORAGE_KEY = 'anti_reddit_theme';
 const ThemeContext = createContext(null);
-const STORAGE_KEY = 'threadit-theme';
 
-const initialTheme = () => {
+function readInitialTheme() {
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === 'light' || stored === 'dark') return stored;
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'dark' || stored === 'light') {
+      return stored;
+    }
   } catch {
-    // Ignore storage access errors (private mode).
+    // Ignore storage errors
   }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-};
+  return 'light';
+}
 
 export function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState(initialTheme);
+  const [theme, setThemeState] = useState(readInitialTheme);
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.dataset.theme = theme;
     try {
-      localStorage.setItem(STORAGE_KEY, theme);
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
-      // Theme still applies for this session.
+      // Ignore storage errors
     }
   }, [theme]);
+
+  const setTheme = useCallback((nextTheme) => {
+    setThemeState(nextTheme === 'dark' ? 'dark' : 'light');
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
   const value = useMemo(
     () => ({
       theme,
-      toggleTheme: () => setTheme((current) => (current === 'dark' ? 'light' : 'dark')),
+      isDark: theme === 'dark',
+      setTheme,
+      toggleTheme,
     }),
-    [theme],
+    [theme, setTheme, toggleTheme],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 
-export const useTheme = () => useContext(ThemeContext);
+export function useTheme() {
+  const ctx = useContext(ThemeContext);
+  if (!ctx) {
+    throw new Error('useTheme must be used within a ThemeProvider');
+  }
+  return ctx;
+}
+
+export default ThemeContext;

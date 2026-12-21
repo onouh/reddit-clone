@@ -1,55 +1,104 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
 const userSchema = new mongoose.Schema(
   {
     username: {
       type: String,
-      required: [true, 'Username is required'],
+      required: true,
+      trim: true,
+      minlength: 3,
+      maxlength: 24,
+      match: /^[a-zA-Z0-9_]+$/,
+    },
+    usernameLower: {
+      type: String,
+      required: true,
       unique: true,
       lowercase: true,
       trim: true,
-      minlength: 3,
-      maxlength: 20,
-      match: [/^[a-z0-9_]+$/, 'Username may only contain letters, numbers and underscores'],
+      index: true,
     },
     email: {
       type: String,
-      required: [true, 'Email is required'],
+      required: true,
       unique: true,
       lowercase: true,
       trim: true,
+      maxlength: 254,
+      index: true,
     },
-    passwordHash: { type: String, required: true, select: false },
-    displayName: { type: String, trim: true, maxlength: 50, default: '' },
-    bio: { type: String, trim: true, maxlength: 500, default: '' },
-    avatarUrl: { type: String, default: '' },
-    bannerUrl: { type: String, default: '' },
-    postKarma: { type: Number, default: 0 },
-    commentKarma: { type: Number, default: 0 },
-    savedPosts: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Post' }],
+    passwordHash: {
+      type: String,
+      required: true,
+      select: false,
+    },
+    displayName: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 60,
+    },
+    bio: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 300,
+    },
+    avatarFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    postKarma: {
+      type: Number,
+      default: 0,
+    },
+    commentKarma: {
+      type: Number,
+      default: 0,
+    },
+    savedPosts: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Post',
+      },
+    ],
+    refreshTokenVersion: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
   },
   {
     timestamps: true,
     toJSON: {
-      virtuals: true,
-      transform(_doc, ret) {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
         delete ret.passwordHash;
-        delete ret.email;
+        delete ret.refreshTokenVersion;
         delete ret.__v;
         return ret;
       },
     },
-  },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.passwordHash;
+        delete ret.refreshTokenVersion;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-userSchema.virtual('name').get(function name() {
-  return this.displayName || this.username;
+userSchema.pre('validate', function syncLowerFields(next) {
+  if (this.username) {
+    this.usernameLower = this.username.toLowerCase();
+  }
+  if (this.email) {
+    this.email = this.email.toLowerCase().trim();
+  }
+  next();
 });
 
-userSchema.virtual('karma').get(function karma() {
-  return (this.postKarma || 0) + (this.commentKarma || 0);
-});
-
-userSchema.index({ username: 'text', displayName: 'text' });
-
-export const User = mongoose.model('User', userSchema);
+module.exports = mongoose.models.User || mongoose.model('User', userSchema);

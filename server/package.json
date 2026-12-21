@@ -1,41 +1,44 @@
 {
-  "name": "@reddit-clone/server",
+  "name": "anti-reddit-server",
   "version": "1.0.0",
   "private": true,
-  "type": "module",
+  "type": "commonjs",
+  "description": "Express + Mongoose + Socket.IO + GridFS + multi-provider AI server for Anti Reddit Clone",
   "main": "src/index.js",
   "scripts": {
-    "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "seed": "node src/seed.js",
-    "db:memory": "node scripts/memory-mongo.js",
-    "test": "vitest run --reporter=verbose",
+    "dev": "nodemon src/index.js",
+    "seed": "node src/seeds/seed.js",
     "lint": "eslint src tests",
-    "openapi": "node src/docs/export-openapi.js"
+    "test": "node --test tests/*.test.js",
+    "test:concurrency": "node --test tests/voting.concurrency.test.js"
   },
   "dependencies": {
+    "@google/genai": "^1.0.0",
     "bcryptjs": "^2.4.3",
-    "compression": "^1.7.5",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
-    "express-rate-limit": "^7.4.1",
+    "express-validator": "^7.2.0",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.8.4",
+    "mongoose": "^8.9.5",
     "morgan": "^1.10.0",
-    "multer": "^1.4.5-lts.1",
+    "multer": "^2.5.0",
     "socket.io": "^4.8.1",
     "swagger-ui-express": "^5.0.1",
-    "zod": "^3.23.8"
+    "yamljs": "^0.3.0"
   },
   "devDependencies": {
-    "eslint": "^9.14.0",
-    "globals": "^15.12.0",
-    "mongodb-memory-server": "^10.1.2",
+    "eslint": "^9.22.0",
+    "globals": "^16.0.0",
+    "mongodb-memory-server": "^10.1.4",
+    "nodemon": "^3.1.9",
     "socket.io-client": "^4.8.1",
-    "supertest": "^7.0.0",
-    "vitest": "^2.1.5"
+    "supertest": "^7.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
   }
 }

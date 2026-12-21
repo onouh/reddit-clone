@@ -1,0 +1,804 @@
+openapi: 3.0.3
+info:
+  title: Anti Reddit Clone API
+  version: 2.0.0
+  description: |
+    Full-stack MERN Reddit Clone REST API featuring 15m in-memory JWT + HttpOnly refresh cookie
+    rotation, GridFS media storage, concurrency-safe ACID voting & membership transactions,
+    nested O(N) comment trees, multi-provider AI (Gemini + OpenAI + local extractive fallback)
+    with SHA-256 caching, safe regex search, community rules/flairs/bans/reports/ModTools,
+    live notifications, and 1:1 + Group Socket.IO Chat.
+servers:
+  - url: http://localhost:5000/api
+    description: Local development server
+  - url: /api
+    description: Same-origin production server
+
+tags:
+  - name: Health
+  - name: Auth
+  - name: Users
+  - name: Communities
+  - name: Posts
+  - name: Comments
+  - name: Votes
+  - name: Reports
+  - name: Notifications
+  - name: Search
+  - name: Chat
+  - name: Media
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 15-minute HS256 access token returned from `/auth/register`, `/auth/login`, or `/auth/refresh`.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refreshToken
+      description: 7-day HttpOnly refresh cookie rotated at `/api/auth/refresh`.
+
+  parameters:
+    PageParam:
+      in: query
+      name: page
+      schema: { type: integer, minimum: 1, default: 1 }
+    LimitParam:
+      in: query
+      name: limit
+      schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+    ObjectIdPath:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' }
+    CommunityNamePath:
+      in: path
+      name: name
+      required: true
+      schema: { type: string, minLength: 3, maxLength: 24, pattern: '^[a-zA-Z0-9_]+$' }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            message: { type: string }
+            code: { type: string }
+            details: { type: array, items: { type: object } }
+
+    PaginationMeta:
+      type: object
+      properties:
+        page: { type: integer, example: 1 }
+        limit: { type: integer, example: 10 }
+        totalItems: { type: integer, example: 21 }
+        totalPages: { type: integer, example: 3 }
+        hasNextPage: { type: boolean }
+        hasPrevPage: { type: boolean }
+
+    UserPreview:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string, example: alex_dev }
+        displayName: { type: string, example: Alex Rivera }
+        avatarFileId: { type: string, nullable: true }
+
+    AuthPayload:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/UserPreview' }
+        token: { type: string, description: 15m HS256 access token }
+        joinedCommunities: { type: array, items: { type: object } }
+        moderatedCommunities: { type: array, items: { type: string } }
+        savedPostIds: { type: array, items: { type: string } }
+
+    Post:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        type: { type: string, enum: [text, image, link] }
+        body: { type: string }
+        linkUrl: { type: string, nullable: true }
+        imageUrl: { type: string, nullable: true }
+        flair:
+          type: object
+          nullable: true
+          properties:
+            text: { type: string }
+            color: { type: string, example: '#0045AC' }
+        score: { type: integer }
+        hotScore: { type: number }
+        commentCount: { type: integer }
+        isSaved: { type: boolean }
+        userVote: { type: integer, enum: [-1, 0, 1] }
+        status: { type: string, enum: [active, removed] }
+        aiSummary: { type: string, nullable: true }
+        aiSummaryProvider: { type: string, nullable: true }
+        aiThreadSummary: { type: string, nullable: true }
+        aiThreadSummaryProvider: { type: string, nullable: true }
+
+    Report:
+      type: object
+      properties:
+        id: { type: string }
+        community: { type: string }
+        reporter: { $ref: '#/components/schemas/UserPreview' }
+        targetType: { type: string, enum: [Post, Comment] }
+        targetId: { type: string }
+        reason: { type: string }
+        status: { type: string, enum: [open, resolved, dismissed] }
+        resolutionAction: { type: string, nullable: true }
+        aiAssistCache: { type: object, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    Notification:
+      type: object
+      properties:
+        id: { type: string }
+        actor: { $ref: '#/components/schemas/UserPreview', nullable: true }
+        type: { type: string, enum: [comment_reply, post_comment, chat_message, mod_action] }
+        title: { type: string }
+        body: { type: string }
+        link: { type: string, example: /chat }
+        read: { type: boolean }
+        createdAt: { type: string, format: date-time }
+
+    Conversation:
+      type: object
+      properties:
+        id: { type: string }
+        isGroup: { type: boolean }
+        name: { type: string }
+        participants: { type: array, items: { $ref: '#/components/schemas/UserPreview' } }
+        participantCount: { type: integer }
+        partner: { $ref: '#/components/schemas/UserPreview', nullable: true }
+        lastMessageText: { type: string }
+        lastMessageAt: { type: string, format: date-time, nullable: true }
+        unreadCount: { type: integer }
+        unreadCounts: { type: object, additionalProperties: { type: integer } }
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Server and MongoDB health status
+      responses:
+        '200': { description: Healthy }
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register account, set HttpOnly refresh cookie, return 15m access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, email, password]
+              properties:
+                username: { type: string, minLength: 3, maxLength: 24 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                displayName: { type: string, maxLength: 60 }
+      responses:
+        '201': { description: Registered, content: { application/json: { schema: { $ref: '#/components/schemas/AuthPayload' } } } }
+        '400': { description: Validation error }
+        '409': { description: Duplicate username or email }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with username or email, set HttpOnly refresh cookie, return 15m access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                identifier: { type: string, example: demo_user }
+                email: { type: string }
+                username: { type: string }
+                password: { type: string, example: Password123! }
+      responses:
+        '200': { description: Logged in, content: { application/json: { schema: { $ref: '#/components/schemas/AuthPayload' } } } }
+        '401': { description: Invalid credentials }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate HttpOnly refreshToken cookie and issue a fresh 15m access token
+      security: [{ refreshCookie: [] }]
+      responses:
+        '200': { description: Rotated, content: { application/json: { schema: { $ref: '#/components/schemas/AuthPayload' } } } }
+        '401': { description: Missing, expired, or revoked refresh cookie }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Increment refreshTokenVersion (revoke old cookies) and clear refreshToken cookie
+      responses:
+        '200': { description: Logged out }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user, joined/moderated communities, and savedPostIds
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Current session, content: { application/json: { schema: { $ref: '#/components/schemas/AuthPayload' } } } }
+        '401': { description: Unauthorized }
+
+  /users/me:
+    patch:
+      tags: [Users]
+      summary: Update displayName, bio, and optional GridFS avatar
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                displayName: { type: string }
+                bio: { type: string }
+                avatar: { type: string, format: binary }
+      responses:
+        '200': { description: Updated }
+
+  /users/me/saved:
+    get:
+      tags: [Users]
+      summary: Get authenticated user's bookmarked/saved posts
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Paginated saved posts }
+        '401': { description: Unauthorized }
+
+  /users/{username}:
+    get:
+      tags: [Users]
+      summary: Get public user profile and karma breakdown
+      parameters: [{ in: path, name: username, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Profile }
+        '404': { description: Not found }
+
+  /users/{username}/posts:
+    get:
+      tags: [Users]
+      summary: List paginated posts by user
+      parameters:
+        - { in: path, name: username, required: true, schema: { type: string } }
+        - { in: query, name: sort, schema: { type: string, enum: [new, top] } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Paginated posts }
+
+  /users/{username}/comments:
+    get:
+      tags: [Users]
+      summary: List paginated comments by user
+      parameters:
+        - { in: path, name: username, required: true, schema: { type: string } }
+        - { in: query, name: sort, schema: { type: string, enum: [new, top] } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Paginated comments }
+
+  /communities:
+    get:
+      tags: [Communities]
+      summary: List communities with optional search and pagination
+      parameters:
+        - { in: query, name: q, schema: { type: string }, description: Search community name or description }
+        - { in: query, name: sort, schema: { type: string, enum: [popular, new, name] } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Communities list }
+    post:
+      tags: [Communities]
+      summary: Create a community (creator joins as moderator inside ACID transaction)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                icon: { type: string, format: binary }
+                banner: { type: string, format: binary }
+      responses:
+        '201': { description: Created }
+        '409': { description: Exists }
+
+  /communities/{name}:
+    get:
+      tags: [Communities]
+      summary: Get community details including rules, flairs, and moderators
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      responses:
+        '200': { description: Community details }
+        '404': { description: Not found }
+
+  /communities/{name}/join:
+    post:
+      tags: [Communities]
+      summary: Idempotent ACID transaction join (syncs memberCount)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      responses:
+        '200': { description: Joined }
+        '403': { description: User is banned from this community }
+    delete:
+      tags: [Communities]
+      summary: Idempotent ACID transaction leave (alias of /leave)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      responses:
+        '200': { description: Left }
+
+  /communities/{name}/leave:
+    delete:
+      tags: [Communities]
+      summary: Idempotent ACID transaction leave (syncs memberCount)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      responses:
+        '200': { description: Left }
+
+  /communities/{name}/settings:
+    patch:
+      tags: [Communities]
+      summary: Update community description, rules (<=15), and flairs (<=20) (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string, maxLength: 500 }
+                rules:
+                  type: array
+                  maxItems: 15
+                  items:
+                    type: object
+                    properties:
+                      title: { type: string }
+                      description: { type: string }
+                flairs:
+                  type: array
+                  maxItems: 20
+                  items:
+                    type: object
+                    properties:
+                      text: { type: string }
+                      color: { type: string, example: '#0045AC' }
+      responses:
+        '200': { description: Updated }
+        '403': { description: Moderator required }
+
+  /communities/{name}/mod/ban:
+    post:
+      tags: [Communities]
+      summary: Ban a user from posting/commenting/joining a community (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+      responses:
+        '200': { description: User banned }
+        '403': { description: Moderator required }
+
+  /communities/{name}/mod/ban/{username}:
+    delete:
+      tags: [Communities]
+      summary: Unban a user from a community (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CommunityNamePath'
+        - { in: path, name: username, required: true, schema: { type: string } }
+      responses:
+        '200': { description: User unbanned }
+        '403': { description: Moderator required }
+
+  /posts/feed:
+    get:
+      tags: [Posts]
+      summary: Home or Popular feed sorted by hot, top, or new
+      parameters:
+        - { in: query, name: feed, schema: { type: string, enum: [popular, home] } }
+        - { in: query, name: sort, schema: { type: string, enum: [hot, top, new] } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Paginated feed }
+
+  /posts:
+    post:
+      tags: [Posts]
+      summary: Create a text, image, or link post (with optional flair)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [communityName, title]
+              properties:
+                communityName: { type: string }
+                title: { type: string }
+                type: { type: string, enum: [text, image, link] }
+                body: { type: string }
+                linkUrl: { type: string, example: 'https://developer.mozilla.org' }
+                flair: { type: string, description: JSON object `{ text, color }` }
+                image: { type: string, format: binary }
+      responses:
+        '201': { description: Post created }
+        '403': { description: Banned from community }
+
+  /communities/{name}/posts:
+    get:
+      tags: [Posts]
+      summary: List paginated posts inside a community
+      parameters:
+        - $ref: '#/components/parameters/CommunityNamePath'
+        - { in: query, name: sort, schema: { type: string, enum: [hot, top, new] } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Community posts }
+    post:
+      tags: [Posts]
+      summary: Create a text, image, or link post inside a community
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/CommunityNamePath']
+      responses:
+        '201': { description: Created }
+        '403': { description: Banned from community }
+
+  /posts/{id}:
+    get:
+      tags: [Posts]
+      summary: Get single post with userVote, isSaved, flair, and AI caches
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Post detail }
+        '404': { description: Not found }
+    patch:
+      tags: [Posts]
+      summary: Edit own post (invalidates cached AI summary)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Updated }
+        '403': { description: Forbidden }
+    delete:
+      tags: [Posts]
+      summary: Delete own post (cleans GridFS image, comments, votes & rolls back karma)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Deleted }
+        '403': { description: Forbidden }
+
+  /posts/{id}/save:
+    post:
+      tags: [Posts]
+      summary: Toggle bookmark/save state for the current user
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: '{ postId, isSaved }' }
+
+  /posts/{id}/remove:
+    post:
+      tags: [Posts]
+      summary: Moderator removal of a post
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Removed }
+        '403': { description: Moderator required }
+
+  /posts/{id}/summarize:
+    post:
+      tags: [Posts]
+      summary: Generate or return SHA-256 cached post summary (Gemini -> OpenAI -> Local Extractive)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: '{ postId, summary, cached, generatedAt, provider, model }' }
+
+  /posts/{id}/summarize-thread:
+    post:
+      tags: [Posts]
+      summary: Generate or return SHA-256 cached discussion thread TL;DR digest
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: '{ postId, summary, cached, generatedAt, provider, model }' }
+
+  /posts/{postId}/comments:
+    get:
+      tags: [Comments]
+      summary: Get nested O(N) cycle-safe comment tree (`comments` + `items`)
+      parameters:
+        - { in: path, name: postId, required: true, schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' } }
+        - { in: query, name: sort, schema: { type: string, enum: [best, top, new] } }
+      responses:
+        '200': { description: Nested comment tree }
+    post:
+      tags: [Comments]
+      summary: Create top-level comment or nested reply (triggers notification)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: postId, required: true, schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' } }
+      responses:
+        '201': { description: Created }
+        '403': { description: Banned from community }
+
+  /comments/{id}:
+    patch:
+      tags: [Comments]
+      summary: Edit own comment
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Comments]
+      summary: Soft-delete own comment (`[deleted]` preserving child replies)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Soft-deleted }
+
+  /comments/{id}/remove:
+    post:
+      tags: [Comments]
+      summary: Moderator soft-removal (`[removed by moderator]`)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Removed }
+
+  /votes:
+    post:
+      tags: [Votes]
+      summary: Cast, toggle, or flip a vote inside a MongoDB ACID snapshot transaction
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetType, targetId, value]
+              properties:
+                targetType: { type: string, enum: [Post, Comment] }
+                targetId: { type: string }
+                value: { type: integer, enum: [-1, 0, 1] }
+      responses:
+        '200': { description: Vote recorded atomically }
+
+  /reports:
+    post:
+      tags: [Reports]
+      summary: Report a Post or Comment for community moderator review
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetType, targetId, reason]
+              properties:
+                targetType: { type: string, enum: [Post, Comment] }
+                targetId: { type: string }
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '201': { description: Report filed }
+
+  /communities/{name}/mod/reports:
+    get:
+      tags: [Reports]
+      summary: List reports queue for a community (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CommunityNamePath'
+        - { in: query, name: status, schema: { type: string, enum: [open, resolved, dismissed, all] } }
+      responses:
+        '200': { description: Reports queue }
+        '403': { description: Moderator required }
+
+  /communities/{name}/mod/reports/{reportId}:
+    patch:
+      tags: [Reports]
+      summary: Resolve or dismiss a report (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CommunityNamePath'
+        - { in: path, name: reportId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [resolved, dismissed] }
+                resolutionAction: { type: string, maxLength: 200 }
+      responses:
+        '200': { description: Report updated }
+        '403': { description: Moderator required }
+
+  /communities/{name}/mod/reports/{reportId}/assist:
+    post:
+      tags: [Reports]
+      summary: Human-in-the-loop AI advisory triage for a report (moderators only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CommunityNamePath'
+        - { in: path, name: reportId, required: true, schema: { type: string } }
+      responses:
+        '200': { description: '{ assist: { suggestedAction, confidence, rationale, provider, model }, provider, cached }' }
+        '403': { description: Moderator required }
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications and unread count for the authenticated user
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: '{ items, unreadCount, pagination }' }
+
+  /notifications/read-all:
+    patch:
+      tags: [Notifications]
+      summary: Mark all notifications read for the current user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: '{ ok: true, unreadCount: 0 }' }
+
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Mark a single notification as read (recipient only)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: '{ notification, unreadCount }' }
+        '403': { description: Forbidden }
+
+  /search:
+    get:
+      tags: [Search]
+      summary: Safe escaped-regex search (ReDoS protected, max query length 100)
+      parameters:
+        - { in: query, name: q, schema: { type: string, maxLength: 100 } }
+        - { in: query, name: type, schema: { type: string, enum: [posts, communities, users, all] } }
+        - { in: query, name: community, schema: { type: string, maxLength: 24 } }
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200': { description: Search results }
+
+  /chat/conversations:
+    get:
+      tags: [Chat]
+      summary: List 1:1 and Group conversations for authenticated user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Conversation inbox }
+    post:
+      tags: [Chat]
+      summary: Create/get 1:1 DM OR create Group Chat (`isGroup: true`, 2..20 participants)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [recipientUsername]
+                  properties:
+                    recipientUsername: { type: string, example: alex_dev }
+                - type: object
+                  required: [isGroup, participantUsernames]
+                  properties:
+                    isGroup: { type: boolean, enum: [true] }
+                    name: { type: string, maxLength: 80, example: Core Builders }
+                    participantUsernames:
+                      type: array
+                      minItems: 1
+                      maxItems: 20
+                      items: { type: string }
+      responses:
+        '200': { description: Existing or created DM }
+        '201': { description: Group chat created }
+
+  /chat/conversations/{id}/messages:
+    get:
+      tags: [Chat]
+      summary: Paginated messages (participants only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ObjectIdPath'
+        - { in: query, name: page, schema: { type: integer, minimum: 1 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Messages }
+        '403': { description: Not a participant }
+    post:
+      tags: [Chat]
+      summary: Send a text and/or GridFS image message (participants only)
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                body: { type: string, maxLength: 2000 }
+                image: { type: string, format: binary, description: JPEG/PNG/WEBP/GIF up to 5MB }
+      responses:
+        '201': { description: Message created and broadcast via Socket.IO }
+        '400': { description: Invalid image or empty message }
+        '403': { description: Not a participant }
+
+  /chat/conversations/{id}/read:
+    patch:
+      tags: [Chat]
+      summary: Mark conversation read and broadcast `chat:read` to all participants
+      security: [{ bearerAuth: [] }]
+      parameters: [$ref: '#/components/parameters/ObjectIdPath']
+      responses:
+        '200': { description: Marked read }
+
+  /media/{fileId}:
+    get:
+      tags: [Media]
+      summary: Stream image from GridFS with `nosniff`, sandbox CSP, and immutable caching
+      parameters: [{ in: path, name: fileId, required: true, schema: { type: string, pattern: '^[a-fA-F0-9]{24}$' } }]
+      responses:
+        '200': { description: Image stream }
+        '404': { description: Not found }

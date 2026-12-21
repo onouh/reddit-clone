@@ -1,29 +1,75 @@
-import mongoose from 'mongoose';
-import { env } from './env.js';
+const mongoose = require('mongoose');
+const { env } = require('./env');
 
-/**
- * Connect to MongoDB. Vote correctness depends on a replica set (transactions),
- * so we fail loudly in production if the deployment is a standalone mongod.
- */
-export async function connectDatabase(uri = env.mongoUri) {
+const GRIDFS_BUCKET_NAME = 'media';
+
+let gridFSBucket = null;
+let bucketDbRef = null;
+
+async function connectDB(uri) {
+  const targetUri = uri || env.mongodbUri;
+  if (!targetUri) {
+    throw new Error('MONGODB_URI is not configured. Please set MONGODB_URI in your .env file.');
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
   mongoose.set('strictQuery', true);
-  await mongoose.connect(uri, {
-    serverSelectionTimeoutMS: 10_000,
-    maxPoolSize: 20,
+  await mongoose.connect(targetUri, {
+    autoIndex: true,
+    family: 4,
+    maxPoolSize: 10,
+    serverSelectionTimeoutMS: 15000,
+    connectTimeoutMS: 20000,
+    socketTimeoutMS: 45000,
+    retryWrites: true,
+    retryReads: true,
   });
 
-  const hello = await mongoose.connection.db.admin().command({ hello: 1 });
-  if (!hello.setName && env.isProduction) {
-    throw new Error(
-      'MongoDB is not running as a replica set. ACID vote transactions require a replica set (Atlas or docker compose).',
-    );
-  }
-  if (!hello.setName) {
-    console.warn('[db] Connected to a standalone MongoDB — vote transactions will fail. Use a replica set.');
-  }
+  gridFSBucket = null;
+  bucketDbRef = null;
   return mongoose.connection;
 }
 
-export async function disconnectDatabase() {
-  await mongoose.connection.close();
+async function disconnectDB() {
+  gridFSBucket = null;
+  bucketDbRef = null;
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+  }
 }
+
+function getGridFSBucket() {
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+    throw new Error('Database connection is not ready. Cannot initialize GridFSBucket.');
+  }
+
+  if (!gridFSBucket || bucketDbRef !== mongoose.connection.db) {
+    bucketDbRef = mongoose.connection.db;
+    gridFSBucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, {
+      bucketName: GRIDFS_BUCKET_NAME,
+    });
+  }
+
+  return gridFSBucket;
+}
+
+function getDbStateLabel() {
+  const states = {
+    0: 'disconnected',
+    1: 'connected',
+    2: 'connecting',
+    3: 'disconnecting',
+  };
+  return states[mongoose.connection.readyState] || 'unknown';
+}
+
+module.exports = {
+  GRIDFS_BUCKET_NAME,
+  connectDB,
+  disconnectDB,
+  getGridFSBucket,
+  getDbStateLabel,
+};

@@ -1,44 +1,109 @@
-import { Router } from 'express';
-import {
-  banUser,
+const express = require('express');
+const { body, param } = require('express-validator');
+const {
+  listCommunities,
   createCommunity,
   getCommunity,
   joinCommunity,
   leaveCommunity,
-  listCommunities,
+  updateCommunitySettings,
+  banUser,
   unbanUser,
-  updateCommunity,
-} from '../controllers/communityController.js';
-import { createPost, getCommunityPosts } from '../controllers/postController.js';
-import { listReports, resolveReport } from '../controllers/moderationController.js';
-import { optionalAuth, requireAuth } from '../middleware/auth.js';
-import { validate } from '../middleware/validate.js';
-import {
-  banSchema,
-  createCommunitySchema,
-  createPostSchema,
-  resolveReportSchema,
-  updateCommunitySchema,
-} from '../validators/schemas.js';
+} = require('../controllers/communityController');
+const { requireAuth, optionalAuth } = require('../middleware/auth');
+const { upload, validateUploadedImages } = require('../middleware/upload');
+const validate = require('../middleware/validate');
 
-const router = Router();
+const router = express.Router();
 
-router.get('/', optionalAuth, listCommunities);
-router.post('/', requireAuth, validate({ body: createCommunitySchema }), createCommunity);
+const communityNameParam = param('name')
+  .isString()
+  .trim()
+  .isLength({ min: 3, max: 24 })
+  .withMessage('Community name must be between 3 and 24 characters.')
+  .matches(/^[a-zA-Z0-9_]+$/)
+  .withMessage('Community name may only contain letters, numbers, and underscores.');
 
-router.get('/:name', optionalAuth, getCommunity);
-router.patch('/:name', requireAuth, validate({ body: updateCommunitySchema }), updateCommunity);
+const usernameParam = param('username')
+  .isString()
+  .trim()
+  .isLength({ min: 1, max: 30 })
+  .withMessage('Invalid username.');
 
-router.post('/:name/join', requireAuth, joinCommunity);
-router.delete('/:name/leave', requireAuth, leaveCommunity);
+router.get('/communities', optionalAuth, listCommunities);
 
-router.get('/:name/posts', optionalAuth, getCommunityPosts);
-router.post('/:name/posts', requireAuth, validate({ body: createPostSchema }), createPost);
+router.post(
+  '/communities',
+  requireAuth,
+  upload.fields([
+    { name: 'icon', maxCount: 1 },
+    { name: 'banner', maxCount: 1 },
+  ]),
+  validateUploadedImages,
+  [
+    body('name')
+      .isString()
+      .trim()
+      .isLength({ min: 3, max: 24 })
+      .withMessage('Community name must be between 3 and 24 characters.')
+      .matches(/^[a-zA-Z0-9_]+$/)
+      .withMessage('Community name may only contain letters, numbers, and underscores.'),
+    body('description')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ max: 500 })
+      .withMessage('Description cannot exceed 500 characters.'),
+  ],
+  validate,
+  createCommunity
+);
 
-router.post('/:name/bans', requireAuth, validate({ body: banSchema }), banUser);
-router.delete('/:name/bans/:username', requireAuth, unbanUser);
+router.get('/communities/:name', optionalAuth, communityNameParam, validate, getCommunity);
+router.post('/communities/:name/join', requireAuth, communityNameParam, validate, joinCommunity);
+router.delete('/communities/:name/join', requireAuth, communityNameParam, validate, leaveCommunity);
+router.delete('/communities/:name/leave', requireAuth, communityNameParam, validate, leaveCommunity);
 
-router.get('/:name/reports', requireAuth, listReports);
-router.patch('/:name/reports/:reportId', requireAuth, validate({ body: resolveReportSchema }), resolveReport);
+router.patch(
+  '/communities/:name/settings',
+  requireAuth,
+  communityNameParam,
+  [
+    body('description')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ max: 500 })
+      .withMessage('Description cannot exceed 500 characters.'),
+    body('rules').optional().isArray({ max: 15 }).withMessage('Rules must be an array (max 15).'),
+    body('flairs').optional().isArray({ max: 20 }).withMessage('Flairs must be an array (max 20).'),
+  ],
+  validate,
+  updateCommunitySettings
+);
 
-export default router;
+router.post(
+  '/communities/:name/mod/ban',
+  requireAuth,
+  communityNameParam,
+  [
+    body('username')
+      .isString()
+      .trim()
+      .isLength({ min: 1, max: 30 })
+      .withMessage('Username is required.'),
+  ],
+  validate,
+  banUser
+);
+
+router.delete(
+  '/communities/:name/mod/ban/:username',
+  requireAuth,
+  communityNameParam,
+  usernameParam,
+  validate,
+  unbanUser
+);
+
+module.exports = router;

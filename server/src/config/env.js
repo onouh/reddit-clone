@@ -1,52 +1,116 @@
-import dotenv from 'dotenv';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+const path = require('path');
+const crypto = require('crypto');
+const dotenv = require('dotenv');
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+// Load server/.env first, then root .env (without overriding already-set env vars)
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 
-// Load server/.env first, then a root-level .env if present (without overriding).
-// here = server/src/config, so: server/.env is ../../.env, repo root is ../../../.env
-dotenv.config({ path: path.resolve(here, '../../.env') });
-dotenv.config({ path: path.resolve(here, '../../../.env') });
+const NODE_ENV = process.env.NODE_ENV || 'development';
+const isProduction = NODE_ENV === 'production';
+const isTest = NODE_ENV === 'test';
 
-const bool = (value, fallback = false) => {
-  if (value === undefined || value === '') return fallback;
-  return ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
-};
+const rawPort = Number.parseInt(process.env.PORT || '5000', 10);
+const PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 5000;
 
-const list = (value, fallback = []) =>
-  (value ? String(value).split(',') : fallback).map((item) => item.trim()).filter(Boolean);
+let jwtSecret = process.env.JWT_SECRET ? process.env.JWT_SECRET.trim() : '';
+if (!jwtSecret) {
+  if (isProduction) {
+    throw new Error('FATAL: JWT_SECRET environment variable must be set in production.');
+  }
+  jwtSecret = crypto.createHash('sha256').update(`dev-anti-reddit-access-${process.cwd()}`).digest('hex');
+  if (!isTest) {
+    console.warn(
+      '[env] JWT_SECRET is not set. Using deterministic development fallback; set JWT_SECRET in .env.'
+    );
+  }
+} else if (isProduction && jwtSecret.length < 32) {
+  throw new Error('FATAL: JWT_SECRET must be at least 32 characters long in production.');
+}
 
-const isProduction = process.env.NODE_ENV === 'production';
-const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+let jwtRefreshSecret = process.env.JWT_REFRESH_SECRET ? process.env.JWT_REFRESH_SECRET.trim() : '';
+if (!jwtRefreshSecret) {
+  if (isProduction) {
+    throw new Error('FATAL: JWT_REFRESH_SECRET environment variable must be set in production.');
+  }
+  jwtRefreshSecret = crypto
+    .createHash('sha256')
+    .update(`dev-anti-reddit-refresh-${process.cwd()}`)
+    .digest('hex');
+  if (!isTest) {
+    console.warn(
+      '[env] JWT_REFRESH_SECRET is not set. Using deterministic development fallback; set JWT_REFRESH_SECRET in .env.'
+    );
+  }
+} else if (isProduction && jwtRefreshSecret.length < 32) {
+  throw new Error('FATAL: JWT_REFRESH_SECRET must be at least 32 characters long in production.');
+}
 
-export const env = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+if (isProduction && jwtRefreshSecret === jwtSecret) {
+  throw new Error('FATAL: JWT_REFRESH_SECRET must be different from JWT_SECRET in production.');
+}
+
+const jwtAccessExpiresIn = process.env.JWT_ACCESS_EXPIRES_IN
+  ? process.env.JWT_ACCESS_EXPIRES_IN.trim()
+  : process.env.JWT_EXPIRES_IN
+    ? process.env.JWT_EXPIRES_IN.trim()
+    : '15m';
+
+const jwtRefreshExpiresIn = process.env.JWT_REFRESH_EXPIRES_IN
+  ? process.env.JWT_REFRESH_EXPIRES_IN.trim()
+  : '7d';
+
+const crossSiteCookies = String(process.env.CROSS_SITE_COOKIES || 'false').toLowerCase() === 'true';
+
+const rawAiProvider = String(process.env.AI_PROVIDER || 'gemini').trim().toLowerCase();
+const aiProvider = rawAiProvider === 'openai' ? 'openai' : 'gemini';
+
+const env = {
+  nodeEnv: NODE_ENV,
   isProduction,
-  isTest: process.env.NODE_ENV === 'test',
-  // 5050 by default: macOS AirPlay Receiver commonly occupies 5000.
-  port: Number(process.env.PORT) || 5050,
-  mongoUri: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/reddit_clone?replicaSet=rs0',
-  jwtSecret: process.env.JWT_SECRET || 'dev-access-secret-change-me',
-  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret-change-me',
-  accessTokenTtl: process.env.ACCESS_TOKEN_TTL || '15m',
-  refreshTokenDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS || 7),
-  clientUrl,
-  corsOrigins: list(process.env.CORS_ORIGINS, [
-    clientUrl,
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-  ]),
-  crossSiteCookies: bool(process.env.CROSS_SITE_COOKIES, false),
-  ai: {
-    provider: (process.env.AI_PROVIDER || 'gemini').toLowerCase(),
-    apiKey: process.env.AI_API_KEY || '',
-    model: process.env.AI_MODEL_NAME || 'gemini-2.0-flash',
-    baseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-  },
-  uploadsDir: path.resolve(here, '../uploads'),
-  seedPassword: process.env.SEED_PASSWORD || 'Password123!',
+  isTest,
+  port: PORT,
+  mongodbUri: (process.env.MONGODB_URI || process.env.MONGO_URI || '').trim(),
+  jwtSecret,
+  jwtRefreshSecret,
+  jwtAccessExpiresIn,
+  jwtRefreshExpiresIn,
+  jwtExpiresIn: jwtAccessExpiresIn, // backwards-compatible alias
+  crossSiteCookies,
+  aiProvider,
+  geminiApiKey: process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : '',
+  geminiModel: process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.trim() : 'gemini-2.5-flash',
+  openaiApiKey: process.env.OPENAI_API_KEY ? process.env.OPENAI_API_KEY.trim() : '',
+  openaiModel: process.env.OPENAI_MODEL ? process.env.OPENAI_MODEL.trim() : 'gpt-4o-mini',
+  clientUrl: process.env.CLIENT_URL
+    ? process.env.CLIENT_URL.trim()
+    : isProduction
+      ? ''
+      : 'http://localhost:5173',
 };
 
-export const publicUserFields =
-  'username displayName bio avatarUrl bannerUrl postKarma commentKarma createdAt';
+function getAllowedOrigins() {
+  const origins = env.clientUrl
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  if (process.env.VERCEL) {
+    for (const host of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]) {
+      if (host) origins.push(`https://${host}`);
+    }
+  }
+
+  if (!env.isProduction) {
+    const devDefaults = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+    for (const devOrigin of devDefaults) {
+      if (!origins.includes(devOrigin)) {
+        origins.push(devOrigin);
+      }
+    }
+  }
+
+  return origins;
+}
+
+module.exports = { env, getAllowedOrigins };

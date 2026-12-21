@@ -1,20 +1,33 @@
-import { Router } from 'express';
-import authRoutes from './authRoutes.js';
-import userRoutes from './userRoutes.js';
-import communityRoutes from './communityRoutes.js';
-import postRoutes from './postRoutes.js';
-import commentRoutes from './commentRoutes.js';
-import chatRoutes from './chatRoutes.js';
-import miscRoutes from './miscRoutes.js';
+const express = require('express');
+const { getDbStateLabel } = require('../config/db');
 
-const router = Router();
+const authRoutes = require('./authRoutes');
+const userRoutes = require('./userRoutes');
+const mediaRoutes = require('./mediaRoutes');
 
+const router = express.Router();
+
+router.get('/health', (req, res) => {
+  return res.status(200).json({
+    status: 'ok',
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+    dbState: getDbStateLabel(),
+  });
+});
+
+// Wave 1 core routes
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
-router.use('/communities', communityRoutes);
-router.use('/comments', commentRoutes);
-router.use('/chat', chatRoutes);
-router.use('/', postRoutes);
-router.use('/', miscRoutes);
+router.use('/media', mediaRoutes);
 
-export default router;
+router.use('/', require('./communityRoutes'));
+router.use('/', require('./postRoutes'));
+router.use('/', require('./commentRoutes'));
+router.use('/', require('./reportRoutes'));
+router.use('/votes', require('./voteRoutes'));
+router.use('/search', require('./searchRoutes'));
+router.use('/chat', require('./chatRoutes'));
+router.use('/notifications', require('./notificationRoutes'));
+
+module.exports = router;

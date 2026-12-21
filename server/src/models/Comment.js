@@ -1,26 +1,75 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
 const commentSchema = new mongoose.Schema(
   {
-    postId: { type: mongoose.Schema.Types.ObjectId, ref: 'Post', required: true },
-    authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    parentCommentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Comment', default: null },
-    // Materialised path (root → parent) keeps tree reads a single indexed query.
-    ancestors: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Comment' }],
-    depth: { type: Number, default: 0, max: 30 },
-    body: { type: String, required: true, trim: true, maxlength: 10_000 },
-    score: { type: Number, default: 0 },
-    isEdited: { type: Boolean, default: false },
-    isDeleted: { type: Boolean, default: false },
-    isRemovedByMod: { type: Boolean, default: false },
-    removalReason: { type: String, default: '' },
-    removedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    post: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Post',
+      required: true,
+      index: true,
+    },
+    author: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
+    parentComment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Comment',
+      default: null,
+      index: true,
+    },
+    depth: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    body: {
+      type: String,
+      required: true,
+      maxlength: 10000,
+    },
+    score: {
+      type: Number,
+      default: 0,
+    },
+    status: {
+      type: String,
+      enum: ['active', 'deleted', 'removed'],
+      default: 'active',
+      index: true,
+    },
+    removedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    editedAt: {
+      type: Date,
+      default: null,
+    },
   },
-  { timestamps: true, toJSON: { virtuals: true } },
+  {
+    timestamps: true,
+    toJSON: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-commentSchema.index({ postId: 1, parentCommentId: 1, createdAt: 1 });
-commentSchema.index({ postId: 1, ancestors: 1 });
-commentSchema.index({ authorId: 1, createdAt: -1 });
+commentSchema.index({ post: 1, createdAt: 1 });
+commentSchema.index({ author: 1, status: 1, createdAt: -1 });
 
-export const Comment = mongoose.model('Comment', commentSchema);
+module.exports = mongoose.models.Comment || mongoose.model('Comment', commentSchema);

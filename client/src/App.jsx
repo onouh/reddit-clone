@@ -1,84 +1,80 @@
-import { Route, Routes } from 'react-router-dom';
-import Layout from './components/Layout.jsx';
-import ProtectedRoute from './components/ProtectedRoute.jsx';
-import Home from './pages/Home.jsx';
-import Popular from './pages/Popular.jsx';
-import Community from './pages/Community.jsx';
-import PostDetail from './pages/PostDetail.jsx';
-import CreatePost from './pages/CreatePost.jsx';
-import CreateCommunity from './pages/CreateCommunity.jsx';
-import Profile from './pages/Profile.jsx';
-import Saved from './pages/Saved.jsx';
-import Search from './pages/Search.jsx';
-import Chat from './pages/Chat.jsx';
-import ModTools from './pages/ModTools.jsx';
-import Login from './pages/Login.jsx';
-import Register from './pages/Register.jsx';
-import NotFound from './pages/NotFound.jsx';
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import AppShell from './components/layout/AppShell.jsx';
+import AuthModal, { AuthForm } from './components/auth/AuthModal.jsx';
+import CreateCommunityModal from './components/community/CreateCommunityModal.jsx';
+import ChatDrawer from './components/chat/ChatDrawer.jsx';
+import FeedPage from './pages/FeedPage.jsx';
+import ExploreCommunitiesPage from './pages/ExploreCommunitiesPage.jsx';
+import CommunityPage from './pages/CommunityPage.jsx';
+import ModToolsPage from './pages/ModToolsPage.jsx';
+import PostDetailPage from './pages/PostDetailPage.jsx';
+import SubmitPostPage from './pages/SubmitPostPage.jsx';
+import UserProfilePage from './pages/UserProfilePage.jsx';
+import SearchResultsPage from './pages/SearchResultsPage.jsx';
+import ChatPage from './pages/ChatPage.jsx';
+import { useAuth } from './context/AuthContext.jsx';
+import { NotificationProvider } from './context/NotificationContext.jsx';
 
+function AuthPage({ initialMode }) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+
+  if (user) {
+    return <Navigate to="/" replace />;
+  }
+
+  return (
+    <AppShell>
+      <div className="flex justify-center py-8">
+        <div
+          className="w-full max-w-[528px] rounded-2xl px-6 py-4"
+          style={{
+            backgroundColor: 'var(--bg-modal)',
+            border: '1px solid var(--border-default)',
+            boxShadow: 'var(--shadow-popover)',
+          }}
+        >
+          <AuthForm
+            mode={initialMode}
+            onModeChange={(nextMode) =>
+              navigate(nextMode === 'signup' ? '/register' : '/login', { replace: true })
+            }
+            onSuccess={() => navigate('/', { replace: true })}
+          />
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+/**
+ * NotificationProvider wraps the routed app inside ChatProvider (from main.jsx)
+ * so notifications share the single Socket.IO connection.
+ */
 export default function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Register />} />
+    <NotificationProvider>
+      <Routes>
+        <Route path="/" element={<FeedPage feedType="home" />} />
+        <Route path="/popular" element={<FeedPage feedType="popular" />} />
+        <Route path="/explore" element={<ExploreCommunitiesPage />} />
+        <Route path="/communities" element={<Navigate to="/explore" replace />} />
+        <Route path="/r/:name" element={<CommunityPage />} />
+        <Route path="/r/:name/mod" element={<ModToolsPage />} />
+        <Route path="/r/:name/posts/:postId" element={<PostDetailPage />} />
+        <Route path="/submit" element={<SubmitPostPage />} />
+        <Route path="/r/:name/submit" element={<SubmitPostPage />} />
+        <Route path="/u/:username" element={<UserProfilePage />} />
+        <Route path="/search" element={<SearchResultsPage />} />
+        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/login" element={<AuthPage initialMode="login" />} />
+        <Route path="/register" element={<AuthPage initialMode="signup" />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
 
-      <Route element={<Layout />}>
-        <Route index element={<Home />} />
-        <Route path="popular" element={<Popular />} />
-        <Route path="r/:name" element={<Community />} />
-        <Route path="r/:name/comments/:postId" element={<PostDetail />} />
-        <Route
-          path="r/:name/mod"
-          element={
-            <ProtectedRoute>
-              <ModTools />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="submit"
-          element={
-            <ProtectedRoute>
-              <CreatePost />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="r/:name/submit"
-          element={
-            <ProtectedRoute>
-              <CreatePost />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="create-community"
-          element={
-            <ProtectedRoute>
-              <CreateCommunity />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="u/:username" element={<Profile />} />
-        <Route
-          path="saved"
-          element={
-            <ProtectedRoute>
-              <Saved />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="search" element={<Search />} />
-        <Route
-          path="chat"
-          element={
-            <ProtectedRoute>
-              <Chat />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="*" element={<NotFound />} />
-      </Route>
-    </Routes>
+      <AuthModal />
+      <CreateCommunityModal />
+      <ChatDrawer />
+    </NotificationProvider>
   );
 }

@@ -1,0 +1,7 @@
+.env*
+**/.env*
+.tools/
+.freebuff/
+.cloud-attachments/
+**/node_modules/
+**/dist/

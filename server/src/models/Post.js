@@ -1,80 +1,155 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
-const aiSummarySchema = new mongoose.Schema(
+const postFlairSubSchema = new mongoose.Schema(
   {
-    text: { type: String, default: '' },
-    bullets: { type: [String], default: [] },
-    contentHash: { type: String, default: '' },
-    source: { type: String, enum: ['ai', 'fallback', 'skipped'], default: 'fallback' },
-    generatedAt: { type: Date },
+    text: {
+      type: String,
+      trim: true,
+      maxlength: 32,
+    },
+    color: {
+      type: String,
+      trim: true,
+      default: '#0045AC',
+      match: /^#[0-9a-fA-F]{6}$/,
+    },
   },
-  { _id: false },
-);
-
-const threadSummarySchema = new mongoose.Schema(
-  {
-    consensus: { type: String, default: '' },
-    counterpoints: { type: [String], default: [] },
-    tone: { type: String, default: '' },
-    summary: { type: String, default: '' },
-    commentCount: { type: Number, default: 0 },
-    source: { type: String, enum: ['ai', 'fallback'], default: 'fallback' },
-    generatedAt: { type: Date },
-  },
-  { _id: false },
+  { _id: false }
 );
 
 const postSchema = new mongoose.Schema(
   {
+    community: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Community',
+      required: true,
+      index: true,
+    },
+    author: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
     title: {
       type: String,
-      required: [true, 'Title is required'],
+      required: true,
       trim: true,
-      minlength: 3,
+      minlength: 1,
       maxlength: 300,
     },
-    type: { type: String, enum: ['text', 'link', 'image'], default: 'text' },
-    body: { type: String, default: '', maxlength: 40_000 },
-    mediaUrl: { type: String, default: '' },
-    linkUrl: { type: String, default: '' },
-    flair: {
-      label: { type: String, default: '' },
-      color: { type: String, default: '#FF4500' },
+    type: {
+      type: String,
+      enum: ['text', 'image', 'link'],
+      default: 'text',
+      required: true,
     },
-    authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-    communityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Community', required: true },
-    score: { type: Number, default: 0 },
-    commentCount: { type: Number, default: 0 },
-    aiSummary: { type: aiSummarySchema, default: () => ({}) },
-    threadSummary: { type: threadSummarySchema, default: () => ({}) },
-    isEdited: { type: Boolean, default: false },
-    isDeleted: { type: Boolean, default: false },
-    isRemovedByMod: { type: Boolean, default: false },
-    removalReason: { type: String, default: '' },
-    removedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-    isSpoiler: { type: Boolean, default: false },
+    body: {
+      type: String,
+      default: '',
+      maxlength: 40000,
+    },
+    imageFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      default: null,
+    },
+    linkUrl: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 2048,
+    },
+    flair: {
+      type: postFlairSubSchema,
+      default: null,
+    },
+    score: {
+      type: Number,
+      default: 0,
+      index: true,
+    },
+    hotScore: {
+      type: Number,
+      default: 0,
+      index: true,
+    },
+    commentCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    status: {
+      type: String,
+      enum: ['active', 'removed'],
+      default: 'active',
+      index: true,
+    },
+    removedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    aiSummary: {
+      type: String,
+      default: null,
+    },
+    aiSummaryHash: {
+      type: String,
+      default: null,
+    },
+    aiSummaryGeneratedAt: {
+      type: Date,
+      default: null,
+    },
+    aiSummaryProvider: {
+      type: String,
+      default: null,
+    },
+    aiThreadSummary: {
+      type: String,
+      default: null,
+    },
+    aiThreadSummaryHash: {
+      type: String,
+      default: null,
+    },
+    aiThreadSummaryGeneratedAt: {
+      type: Date,
+      default: null,
+    },
+    aiThreadSummaryProvider: {
+      type: String,
+      default: null,
+    },
+    editedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
     toJSON: {
-      virtuals: true,
-      transform(_doc, ret) {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
         delete ret.__v;
         return ret;
       },
     },
-  },
+    toObject: {
+      transform: (doc, ret) => {
+        ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
-postSchema.index({ communityId: 1, createdAt: -1 });
-postSchema.index({ communityId: 1, score: -1 });
-postSchema.index({ createdAt: -1 });
-postSchema.index({ score: -1 });
-postSchema.index({ title: 'text', body: 'text' });
-postSchema.index({ authorId: 1, createdAt: -1 });
+postSchema.index({ status: 1, hotScore: -1 });
+postSchema.index({ status: 1, score: -1, createdAt: -1 });
+postSchema.index({ status: 1, createdAt: -1 });
+postSchema.index({ community: 1, status: 1, createdAt: -1 });
+postSchema.index({ community: 1, status: 1, hotScore: -1 });
+postSchema.index({ author: 1, status: 1, createdAt: -1 });
 
-postSchema.virtual('commentCountLive').get(function commentCountLive() {
-  return this.commentCount;
-});
-
-export const Post = mongoose.model('Post', postSchema);
+module.exports = mongoose.models.Post || mongoose.model('Post', postSchema);

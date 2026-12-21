@@ -1,22 +1,27 @@
-import js from '@eslint/js';
-import globals from 'globals';
+const globals = require('globals');
 
-export default [
-  { ignores: ['node_modules', 'uploads', 'docs/openapi.json'] },
-  js.configs.recommended,
+module.exports = [
   {
-    languageOptions: {
-      ecmaVersion: 2023,
-      sourceType: 'module',
-      globals: { ...globals.node },
-    },
-    rules: {
-      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none', args: 'after-used' }],
-      'no-console': 'off',
-    },
+    ignores: ['node_modules/**', 'docs/**'],
   },
   {
-    files: ['tests/**/*.js'],
-    languageOptions: { globals: { ...globals.node } },
+    files: ['src/**/*.js', 'tests/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'commonjs',
+      globals: {
+        ...globals.node,
+      },
+    },
+    rules: {
+      'no-unused-vars': ['warn', { argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
+      'no-undef': 'error',
+      'no-redeclare': 'error',
+      'no-unreachable': 'error',
+      'no-constant-condition': ['error', { checkLoops: false }],
+      'eqeqeq': ['error', 'always', { null: 'ignore' }],
+      'no-var': 'error',
+      'prefer-const': 'warn',
+    },
   },
 ];
