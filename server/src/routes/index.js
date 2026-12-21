@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const express = require('express');
 const { getDbStateLabel } = require('../config/db');
 
@@ -23,25 +21,13 @@ router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
 router.use('/media', mediaRoutes);
 
-// Safely mount Wave 2 routes when their files exist
-function mountOptionalRoute(prefix, relativeFile) {
-  const fullPath = path.join(__dirname, relativeFile);
-  if (fs.existsSync(fullPath)) {
-    const subRouter = require(fullPath);
-    router.use(prefix, subRouter);
-  }
-}
-
-// Note: communityRoutes, postRoutes, commentRoutes, and reportRoutes are mounted at '/'
-// so nested resource paths like /communities/:name/posts, /posts/:postId/comments,
-// and /communities/:name/mod/reports stay cleanly self-contained inside their owning router files.
-mountOptionalRoute('/', './communityRoutes.js');
-mountOptionalRoute('/', './postRoutes.js');
-mountOptionalRoute('/', './commentRoutes.js');
-mountOptionalRoute('/', './reportRoutes.js');
-mountOptionalRoute('/votes', './voteRoutes.js');
-mountOptionalRoute('/search', './searchRoutes.js');
-mountOptionalRoute('/chat', './chatRoutes.js');
-mountOptionalRoute('/notifications', './notificationRoutes.js');
+router.use('/', require('./communityRoutes'));
+router.use('/', require('./postRoutes'));
+router.use('/', require('./commentRoutes'));
+router.use('/', require('./reportRoutes'));
+router.use('/votes', require('./voteRoutes'));
+router.use('/search', require('./searchRoutes'));
+router.use('/chat', require('./chatRoutes'));
+router.use('/notifications', require('./notificationRoutes'));
 
 module.exports = router;

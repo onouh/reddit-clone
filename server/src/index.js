@@ -1,14 +1,30 @@
-const fs = require('fs');
-const path = require('path');
 const http = require('http');
 const { Server: SocketIOServer } = require('socket.io');
 const { env, getAllowedOrigins } = require('./config/env');
 const { connectDB, disconnectDB } = require('./config/db');
 const { createApp } = require('./app');
 
-async function startServer() {
+const { initChatSocket } = require('./socket/chatSocket');
+
+function createServer() {
   const app = createApp();
-  const server = http.createServer(app);
+  // HTTP requests and socket handshakes can race on a cold function instance.
+  let pending;
+  function ensureConnected() {
+    if (!env.mongodbUri && !env.isProduction) return Promise.resolve();
+    pending ??= connectDB().finally(() => { pending = null; });
+    return pending;
+  }
+
+  const server = http.createServer((req, res) => {
+    ensureConnected().then(
+      () => app(req, res),
+      () => {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'DB_UNAVAILABLE', message: 'Database unavailable.' } }));
+      }
+    );
+  });
 
   const allowedOrigins = getAllowedOrigins();
   const io = new SocketIOServer(server, {
@@ -30,18 +46,15 @@ async function startServer() {
 
   app.set('io', io);
 
-  // Safely hook Socket.IO chat handler once Wave 2 creates it
-  const chatSocketPath = path.join(__dirname, 'socket', 'chatSocket.js');
-  if (fs.existsSync(chatSocketPath)) {
-    const chatSocketModule = require(chatSocketPath);
-    const initChatSocket =
-      typeof chatSocketModule === 'function'
-        ? chatSocketModule
-        : chatSocketModule.initChatSocket || chatSocketModule.registerChatSocket;
-    if (typeof initChatSocket === 'function') {
-      initChatSocket(io);
-    }
-  }
+  io.use((_socket, next) => {
+    ensureConnected().then(() => next(), () => next(new Error('Database unavailable.')));
+  });
+  initChatSocket(io);
+  return { app, server, io };
+}
+
+async function startServer() {
+  const { app, server, io } = createServer();
 
   if (env.mongodbUri) {
     try {
@@ -83,6 +96,8 @@ if (require.main === module) {
     console.error('[server] Fatal startup error:', err);
     process.exit(1);
   });
+} else {
+  // Vercel owns the listening socket and expects the HTTP server itself.
+  module.exports = createServer().server;
 }
-
-module.exports = { startServer };
+module.exports.startServer = startServer;

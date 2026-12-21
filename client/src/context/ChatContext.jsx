@@ -288,7 +288,7 @@ export function ChatProvider({ children }) {
       path: '/socket.io',
       auth: { token },
       withCredentials: true,
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
       reconnectionAttempts: 5,
     });
     socketRef.current = socket;

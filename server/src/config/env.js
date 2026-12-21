@@ -70,7 +70,7 @@ const env = {
   isProduction,
   isTest,
   port: PORT,
-  mongodbUri: process.env.MONGODB_URI ? process.env.MONGODB_URI.trim() : '',
+  mongodbUri: (process.env.MONGODB_URI || process.env.MONGO_URI || '').trim(),
   jwtSecret,
   jwtRefreshSecret,
   jwtAccessExpiresIn,
@@ -94,6 +94,12 @@ function getAllowedOrigins() {
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
+
+  if (process.env.VERCEL) {
+    for (const host of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]) {
+      if (host) origins.push(`https://${host}`);
+    }
+  }
 
   if (!env.isProduction) {
     const devDefaults = ['http://localhost:5173', 'http://127.0.0.1:5173'];
