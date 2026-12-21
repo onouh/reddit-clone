@@ -889,7 +889,7 @@ async function seedDatabase() {
         if (!voter) continue;
         await Vote.updateOne(
           { user: voter._id, targetType: 'Post', targetId: post._id },
-          { $setOnInsert: { user: voter._id, targetType: 'Post', targetId: post._id, value } },
+          { $setOnInsert: { user: voter._id, userId: voter._id, targetType: 'Post', targetId: post._id, value } },
           { upsert: true }
         );
       }
@@ -927,6 +927,7 @@ async function seedDatabase() {
             {
               $setOnInsert: {
                 user: voter._id,
+                userId: voter._id,
                 targetType: 'Comment',
                 targetId: comment._id,
                 value,

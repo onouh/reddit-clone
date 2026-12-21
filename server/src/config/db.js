@@ -12,7 +12,7 @@ function ensureVoteIndexes() {
   const db = mongoose.connection.db;
   if (!voteIndexBuilds.has(db)) {
     // Idempotent migration. Never drop indexes or silently discard duplicate data.
-    const ready = Vote.createIndexes().catch((err) => {
+    const ready = Vote.ensureStorageIndexes().catch((err) => {
       voteIndexBuilds.delete(db);
       throw err;
     });

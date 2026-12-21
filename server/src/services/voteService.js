@@ -91,11 +91,18 @@ async function writeVote(key, value, session) {
         $cond: [
           { $eq: ['$value', value] },
           '$$ROOT',
-          { $mergeObjects: ['$$ROOT', {
-            value,
-            createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
-            updatedAt: '$$NOW',
-          }] },
+          {
+            $mergeObjects: [
+              '$$ROOT',
+              // Supply the legacy unique key on inserts only.
+              { $cond: [{ $eq: [{ $type: '$value' }, 'missing'] }, { userId: '$user' }, {}] },
+              {
+                value,
+                createdAt: { $ifNull: ['$createdAt', '$$NOW'] },
+                updatedAt: '$$NOW',
+              },
+            ],
+          },
         ],
       },
     }],

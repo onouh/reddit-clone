@@ -519,3 +519,38 @@ test('Simultaneous HTTP votes from the same snapshot preserve scores and karma',
     await replSet.stop();
   }
 });
+
+test('MongoDB startup preserves legacy votes and enforces both voter keys', { timeout: 90000 }, async () => {
+  const { MongoClient, ObjectId } = require('mongoose').mongo;
+  const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  const uri = replSet.getUri('mixed_votes');
+  const client = new MongoClient(uri);
+  try {
+    const votes = client.db().collection('votes');
+    await votes.createIndex({ userId: 1, targetId: 1, targetType: 1 }, { unique: true });
+    const targetId = new ObjectId();
+    const legacy = [1, -1].map((value) => ({
+      _id: new ObjectId(), userId: new ObjectId(), targetType: 'post', targetId, value,
+    }));
+    await votes.insertMany(legacy);
+    await connectDB(uri);
+    assert.deepEqual(await votes.find({ targetType: 'post' }).sort({ _id: 1 }).toArray(), legacy);
+    const author = await User.create({ username: 'legacy_owner', email: 'owner@test.local', passwordHash: 'unused' });
+    const post = await Post.create({
+      author: author._id, community: new ObjectId(), title: 'Mixed database', type: 'text', body: 'Test',
+    });
+    const key = { targetType: 'Post', targetId: post._id };
+    await Promise.all(legacy.map(({ userId }) => castVote({ ...key, userId, value: 1 })));
+    assert.equal((await Post.findById(post._id)).score, 2);
+    const rows = await votes.find(key).toArray();
+    assert.equal(rows.length, 2);
+    for (const row of rows) assert.ok(row.user.equals(row.userId));
+    await assert.rejects(votes.insertOne({
+      ...key, user: rows[0].user, userId: new ObjectId(), value: -1,
+    }), { code: 11000 });
+  } finally {
+    await client.close();
+    await disconnectDB();
+    await replSet.stop();
+  }
+});
