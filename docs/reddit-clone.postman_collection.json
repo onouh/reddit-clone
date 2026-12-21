@@ -1,0 +1,451 @@
+{
+  "info": {
+    "name": "Anti Reddit Clone API v2 (50/50 OpenAPI Parity)",
+    "description": "Complete Postman v2.1 collection covering ALL 50/50 OpenAPI 3.0.3 endpoints: Health, Auth (15m JWT + HttpOnly refresh rotation), Users (Saved posts & avatar upload), Media (GridFS), Communities (ACID join/leave, settings, ban/unban), Posts (text/image/link, flair, save, AI summary & thread digest), Comments (nested O(N) tree), ACID Votes, Reports + AI Mod-Assist, Notifications, Search, and 1:1 + Group Chat.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api", "type": "string" },
+    { "key": "token", "value": "", "type": "string" },
+    { "key": "username", "value": "alex_dev", "type": "string" },
+    { "key": "communityName", "value": "programming", "type": "string" },
+    { "key": "postId", "value": "", "type": "string" },
+    { "key": "commentId", "value": "", "type": "string" },
+    { "key": "reportId", "value": "", "type": "string" },
+    { "key": "notificationId", "value": "", "type": "string" },
+    { "key": "conversationId", "value": "", "type": "string" },
+    { "key": "mediaFileId", "value": "", "type": "string" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "GET /health",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "pm.test('status ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"] } }],
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "description": "Check API uptime and MongoDB connection state.", "url": "{{baseUrl}}/health" }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "POST /auth/register",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201 or 409', () => pm.expect([201, 409]).to.include(pm.response.code));", "const j = pm.response.json(); if (j.token) pm.collectionVariables.set('token', j.token); if (j.user?.username) pm.collectionVariables.set('username', j.user.username);"] } }],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "description": "Register account, set HttpOnly refreshToken cookie, return 15m access token.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"postman_dev\",\n  \"email\": \"postman_dev@example.com\",\n  \"password\": \"Password123!\",\n  \"displayName\": \"Postman Dev\"\n}" },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "POST /auth/login",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.token) pm.collectionVariables.set('token', j.token);"] } }],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "description": "Authenticate by username or email and receive 15m access JWT + HttpOnly refresh cookie.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"identifier\": \"demo_user\",\n  \"password\": \"Password123!\"\n}" },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "POST /auth/refresh",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.token) pm.collectionVariables.set('token', j.token);"] } }],
+          "request": { "auth": { "type": "noauth" }, "method": "POST", "description": "Rotate HttpOnly refreshToken cookie and issue a fresh 15m access JWT.", "url": "{{baseUrl}}/auth/refresh" }
+        },
+        {
+          "name": "POST /auth/logout",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Increment refreshTokenVersion (revoke old cookies) and clear refresh cookie.", "url": "{{baseUrl}}/auth/logout" }
+        },
+        {
+          "name": "GET /auth/me",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Return current user, joined/moderated communities, and savedPostIds.", "url": "{{baseUrl}}/auth/me" }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "PATCH /users/me",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "PATCH",
+            "description": "Update displayName, bio, and optional GridFS avatar image (PNG/JPEG/WEBP/GIF, <=5MB).",
+            "body": { "mode": "formdata", "formdata": [{ "key": "displayName", "value": "Demo Explorer", "type": "text" }, { "key": "bio", "value": "Updated via Postman v2.1 collection.", "type": "text" }, { "key": "avatar", "type": "file", "disabled": true }] },
+            "url": "{{baseUrl}}/users/me"
+          }
+        },
+        {
+          "name": "GET /users/me/saved",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "List authenticated user's saved/bookmarked posts.", "url": "{{baseUrl}}/users/me/saved?page=1&limit=10" }
+        },
+        {
+          "name": "GET /users/{username}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "description": "Public profile with postKarma + commentKarma breakdown.", "url": "{{baseUrl}}/users/{{username}}" }
+        },
+        {
+          "name": "GET /users/{username}/posts",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Paginated posts created by a user.", "url": "{{baseUrl}}/users/{{username}}/posts?sort=new&page=1&limit=10" }
+        },
+        {
+          "name": "GET /users/{username}/comments",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Paginated comments created by a user.", "url": "{{baseUrl}}/users/{{username}}/comments?sort=new&page=1&limit=10" }
+        }
+      ]
+    },
+    {
+      "name": "Communities",
+      "item": [
+        {
+          "name": "GET /communities",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "List communities sorted by popular, new, or name.", "url": "{{baseUrl}}/communities?sort=popular&page=1&limit=20" }
+        },
+        {
+          "name": "POST /communities",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.community?.name) pm.collectionVariables.set('communityName', j.community.name);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Create a new community (creator auto-joins as moderator inside an ACID transaction).",
+            "body": { "mode": "formdata", "formdata": [{ "key": "name", "value": "rust_systems", "type": "text" }, { "key": "description", "value": "Memory-safe systems engineering.", "type": "text" }, { "key": "icon", "type": "file", "disabled": true }, { "key": "banner", "type": "file", "disabled": true }] },
+            "url": "{{baseUrl}}/communities"
+          }
+        },
+        {
+          "name": "GET /communities/{name}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Fetch community metadata including rules, flairs, moderators, and member count.", "url": "{{baseUrl}}/communities/{{communityName}}" }
+        },
+        {
+          "name": "POST /communities/{name}/join",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Idempotent ACID transaction join syncing memberCount.", "url": "{{baseUrl}}/communities/{{communityName}}/join" }
+        },
+        {
+          "name": "DELETE /communities/{name}/join",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "DELETE", "description": "Idempotent ACID transaction leave alias matching client API.", "url": "{{baseUrl}}/communities/{{communityName}}/join" }
+        },
+        {
+          "name": "DELETE /communities/{name}/leave",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "DELETE", "description": "Idempotent ACID transaction leave syncing memberCount.", "url": "{{baseUrl}}/communities/{{communityName}}/leave" }
+        },
+        {
+          "name": "PATCH /communities/{name}/settings",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "PATCH",
+            "description": "Update description, rules (<=15), and flairs (<=20). Moderator only.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"description\": \"Databases, distributed systems, and craft.\",\n  \"rules\": [{ \"title\": \"Be constructive\", \"description\": \"Explain trade-offs clearly.\" }],\n  \"flairs\": [{ \"text\": \"Deep Dive\", \"color\": \"#0045AC\" }, { \"text\": \"Security\", \"color\": \"#D93900\" }]\n}" },
+            "url": "{{baseUrl}}/communities/{{communityName}}/settings"
+          }
+        },
+        {
+          "name": "POST /communities/{name}/mod/ban",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Ban a user from joining, posting, or commenting. Moderator only.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"username\": \"spam_user\"\n}" },
+            "url": "{{baseUrl}}/communities/{{communityName}}/mod/ban"
+          }
+        },
+        {
+          "name": "DELETE /communities/{name}/mod/ban/{username}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "DELETE", "description": "Remove a ban from a user. Moderator only.", "url": "{{baseUrl}}/communities/{{communityName}}/mod/ban/spam_user" }
+        }
+      ]
+    },
+    {
+      "name": "Posts",
+      "item": [
+        {
+          "name": "GET /posts/feed",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.items?.[0]?.id) pm.collectionVariables.set('postId', j.items[0].id);"] } }],
+          "request": { "method": "GET", "description": "Home or Popular feed sorted by hot, top, or new.", "url": "{{baseUrl}}/posts/feed?feed=popular&sort=hot&page=1&limit=10" }
+        },
+        {
+          "name": "POST /posts",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.post?.id) pm.collectionVariables.set('postId', j.post.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Create text/image/link post specifying communityName in body.",
+            "body": { "mode": "formdata", "formdata": [{ "key": "communityName", "value": "{{communityName}}", "type": "text" }, { "key": "title", "value": "Postman Link Post", "type": "text" }, { "key": "type", "value": "link", "type": "text" }, { "key": "linkUrl", "value": "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP", "type": "text" }, { "key": "body", "value": "Practical CSP hardening reference.", "type": "text" }, { "key": "flair", "value": "{\"text\":\"Security\",\"color\":\"#D93900\"}", "type": "text" }, { "key": "image", "type": "file", "disabled": true }] },
+            "url": "{{baseUrl}}/posts"
+          }
+        },
+        {
+          "name": "GET /communities/{name}/posts",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Paginated posts inside a community.", "url": "{{baseUrl}}/communities/{{communityName}}/posts?sort=hot&page=1&limit=10" }
+        },
+        {
+          "name": "POST /communities/{name}/posts",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.post?.id) pm.collectionVariables.set('postId', j.post.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Create a text, image, or link post inside a community.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"title\": \"ACID Transactions Deep Dive\",\n  \"type\": \"text\",\n  \"body\": \"**Snapshot isolation** prevents lost updates under concurrent writes.\",\n  \"flair\": { \"text\": \"Deep Dive\", \"color\": \"#0045AC\" }\n}" },
+            "url": "{{baseUrl}}/communities/{{communityName}}/posts"
+          }
+        },
+        {
+          "name": "GET /posts/{id}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Fetch single post with userVote, isSaved, flair, and AI summary caches.", "url": "{{baseUrl}}/posts/{{postId}}" }
+        },
+        {
+          "name": "PATCH /posts/{id}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "PATCH",
+            "description": "Edit own post (marks editedAt and invalidates cached AI summary).",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"title\": \"ACID Transactions Deep Dive (Updated)\",\n  \"body\": \"Updated body invalidates the SHA-256 AI summary cache.\"\n}" },
+            "url": "{{baseUrl}}/posts/{{postId}}"
+          }
+        },
+        {
+          "name": "DELETE /posts/{id}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "DELETE", "description": "Delete own post, cascade comments/votes/GridFS image, pull from savedPosts, and roll back karma.", "url": "{{baseUrl}}/posts/{{postId}}" }
+        },
+        {
+          "name": "POST /posts/{id}/save",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Atomically toggle bookmark/saved state on a post.", "url": "{{baseUrl}}/posts/{{postId}}/save" }
+        },
+        {
+          "name": "POST /posts/{id}/remove",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Moderator removal of a post (sets status to removed and notifies author).", "url": "{{baseUrl}}/posts/{{postId}}/remove" }
+        },
+        {
+          "name": "POST /posts/{id}/summarize",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Generate or return SHA-256 cached post summary (Gemini -> OpenAI -> Local Extractive).", "url": "{{baseUrl}}/posts/{{postId}}/summarize" }
+        },
+        {
+          "name": "POST /posts/{id}/summarize-thread",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Generate or return SHA-256 cached discussion thread TL;DR digest.", "url": "{{baseUrl}}/posts/{{postId}}/summarize-thread" }
+        }
+      ]
+    },
+    {
+      "name": "Comments",
+      "item": [
+        {
+          "name": "GET /posts/{postId}/comments",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Fetch O(N) cycle-safe nested comment tree sorted by best, top, or new.", "url": "{{baseUrl}}/posts/{{postId}}/comments?sort=best" }
+        },
+        {
+          "name": "POST /posts/{postId}/comments",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.comment?.id) pm.collectionVariables.set('commentId', j.comment.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Create top-level comment or nested reply (triggers notification).",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"Clear explanation of snapshot isolation!\",\n  \"parentCommentId\": null\n}" },
+            "url": "{{baseUrl}}/posts/{{postId}}/comments"
+          }
+        },
+        {
+          "name": "PATCH /comments/{id}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "PATCH",
+            "description": "Edit own comment.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"Edited comment text.\"\n}" },
+            "url": "{{baseUrl}}/comments/{{commentId}}"
+          }
+        },
+        {
+          "name": "DELETE /comments/{id}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "DELETE", "description": "Soft-delete own comment ([deleted] stub preserves child replies).", "url": "{{baseUrl}}/comments/{{commentId}}" }
+        },
+        {
+          "name": "POST /comments/{id}/remove",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Moderator soft-removal ([removed by moderator] stub preserving children).", "url": "{{baseUrl}}/comments/{{commentId}}/remove" }
+        }
+      ]
+    },
+    {
+      "name": "Votes",
+      "item": [
+        {
+          "name": "POST /votes",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Cast (+1/-1), flip (+2/-2 delta), or remove (0) a vote inside an ACID snapshot transaction.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"targetType\": \"Post\",\n  \"targetId\": \"{{postId}}\",\n  \"value\": 1\n}" },
+            "url": "{{baseUrl}}/votes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reports",
+      "item": [
+        {
+          "name": "POST /reports",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.report?.id) pm.collectionVariables.set('reportId', j.report.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Report a post or comment for moderator review.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"targetType\": \"Post\",\n  \"targetId\": \"{{postId}}\",\n  \"reason\": \"Checking alignment with community rules.\"\n}" },
+            "url": "{{baseUrl}}/reports"
+          }
+        },
+        {
+          "name": "GET /communities/{name}/mod/reports",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.items?.[0]?.id) pm.collectionVariables.set('reportId', j.items[0].id);"] } }],
+          "request": { "method": "GET", "description": "List reports queue for a community (moderator only).", "url": "{{baseUrl}}/communities/{{communityName}}/mod/reports?status=open&page=1&limit=20" }
+        },
+        {
+          "name": "PATCH /communities/{name}/mod/reports/{reportId}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": {
+            "method": "PATCH",
+            "description": "Resolve or dismiss a report (optional resolutionAction: 'remove').",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"dismissed\",\n  \"resolutionAction\": \"Reviewed and confirmed on-topic.\"\n}" },
+            "url": "{{baseUrl}}/communities/{{communityName}}/mod/reports/{{reportId}}"
+          }
+        },
+        {
+          "name": "POST /communities/{name}/mod/reports/{reportId}/assist",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "POST", "description": "Human-in-the-loop AI advisory triage for a report (never auto-executes).", "url": "{{baseUrl}}/communities/{{communityName}}/mod/reports/{{reportId}}/assist" }
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "GET /notifications",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.items?.[0]?.id) pm.collectionVariables.set('notificationId', j.items[0].id);"] } }],
+          "request": { "method": "GET", "description": "List paginated notifications and unread badge count.", "url": "{{baseUrl}}/notifications?page=1&limit=20" }
+        },
+        {
+          "name": "PATCH /notifications/read-all",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "PATCH", "description": "Mark all notifications read for the authenticated user.", "url": "{{baseUrl}}/notifications/read-all" }
+        },
+        {
+          "name": "PATCH /notifications/{id}/read",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "PATCH", "description": "Mark one notification read (recipient only).", "url": "{{baseUrl}}/notifications/{{notificationId}}/read" }
+        }
+      ]
+    },
+    {
+      "name": "Search",
+      "item": [
+        {
+          "name": "GET /search",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "ReDoS-safe escaped-regex search across communities, users, and posts.", "url": "{{baseUrl}}/search?q=mongodb&type=all&community={{communityName}}&page=1&limit=10" }
+        }
+      ]
+    },
+    {
+      "name": "Chat",
+      "item": [
+        {
+          "name": "GET /chat/conversations",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.conversations?.[0]?.id) pm.collectionVariables.set('conversationId', j.conversations[0].id);"] } }],
+          "request": { "method": "GET", "description": "List 1:1 DM and Group Chat conversations with unread counts.", "url": "{{baseUrl}}/chat/conversations" }
+        },
+        {
+          "name": "POST /chat/conversations (DM)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));", "const j = pm.response.json(); if (j.conversation?.id) pm.collectionVariables.set('conversationId', j.conversation.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Get or atomically create a unique 1:1 DM conversation.",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"recipientUsername\": \"alex_dev\"\n}" },
+            "url": "{{baseUrl}}/chat/conversations"
+          }
+        },
+        {
+          "name": "POST /chat/conversations (Group)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));", "const j = pm.response.json(); if (j.conversation?.id) pm.collectionVariables.set('conversationId', j.conversation.id);"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Create a Group Chat conversation (2-20 participants; omits participantsKey).",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"isGroup\": true,\n  \"name\": \"Core Builders\",\n  \"participantUsernames\": [\"alex_dev\", \"sarah_ui\"]\n}" },
+            "url": "{{baseUrl}}/chat/conversations"
+          }
+        },
+        {
+          "name": "GET /chat/conversations/{id}/messages",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "GET", "description": "Paginated message history ordered chronologically (participants only).", "url": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages?page=1&limit=30" }
+        },
+        {
+          "name": "POST /chat/conversations/{id}/messages",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 201', () => pm.response.to.have.status(201));"] } }],
+          "request": {
+            "method": "POST",
+            "description": "Send a chat message with an optional GridFS-stored image attachment (JPEG/PNG/WEBP/GIF, magic-byte validated).",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "body", "value": "Check out this image!", "type": "text" },
+                { "key": "image", "type": "file", "src": "" }
+              ]
+            },
+            "url": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages"
+          }
+        },
+        {
+          "name": "PATCH /chat/conversations/{id}/read",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200', () => pm.response.to.have.status(200));"] } }],
+          "request": { "method": "PATCH", "description": "Mark messages read, zero unreadCount, and notify participants via Socket.IO.", "url": "{{baseUrl}}/chat/conversations/{{conversationId}}/read" }
+        }
+      ]
+    },
+    {
+      "name": "Media",
+      "item": [
+        {
+          "name": "GET /media/{fileId}",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('Status 200 or 404', () => pm.expect([200, 404]).to.include(pm.response.code));"] } }],
+          "request": { "auth": { "type": "noauth" }, "method": "GET", "description": "Stream image from GridFS with nosniff, sandbox CSP, and immutable caching.", "url": "{{baseUrl}}/media/{{mediaFileId}}" }
+        }
+      ]
+    }
+  ]
+}
