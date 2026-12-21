@@ -173,6 +173,56 @@ paths:
       responses:
         '200': { description: Healthy }
 
+  /auth/oauth/providers:
+    get:
+      tags: [Auth]
+      summary: List configured providers and public sign-in URLs
+      responses:
+        '200': { description: Available providers }
+  /auth/oauth/{provider}:
+    get:
+      tags: [Auth]
+      summary: Start a browser-bound OAuth flow
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string, enum: [google, apple, github] }
+      responses:
+        '302': { description: Redirect to the provider }
+        '404': { description: Provider unavailable }
+  /auth/oauth/{provider}/callback:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string, enum: [google, apple, github] }
+    get:
+      tags: [Auth]
+      summary: Handle a Google or GitHub authorization code
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        '303': { description: Login redirect with a session cookie on success }
+    post:
+      tags: [Auth]
+      summary: Handle the Sign in with Apple form response
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state: { type: string }
+                code: { type: string }
+                error: { type: string }
+      responses:
+        '303': { description: Login redirect with a session cookie on success }
+
   /auth/register:
     post:
       tags: [Auth]

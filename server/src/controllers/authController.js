@@ -129,7 +129,7 @@ const login = asyncHandler(async (req, res) => {
     $or: [{ email: identifier }, { usernameLower: identifier }],
   }).select('+passwordHash +refreshTokenVersion');
 
-  if (!user) {
+  if (!user?.passwordHash) {
     // Run dummy compare to keep response timing closer to an existing-account check
     await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
     throw new AppError('Invalid credentials.', 401, 'INVALID_CREDENTIALS');

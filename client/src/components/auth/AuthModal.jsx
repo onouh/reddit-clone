@@ -1,12 +1,61 @@
 import { useEffect, useState } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+import authApi from '../../api/authApi.js';
+import { Eye, EyeOff, Github, Apple } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { extractApiError } from '../../api/client.js';
 import Modal from '../common/Modal.jsx';
 import { useToast } from '../common/Toast.jsx';
 
+const oauthMessages = {
+  invalid: 'This sign-in link expired or belongs to another browser. Please try again.',
+  cancelled: 'Sign-in was cancelled. You can try again or use your password.',
+  conflict: 'This email already has an account. Use your original sign-in method.',
+  email: 'Sign-up requires a verified email address. Verify it with your provider first.',
+  failed: 'The provider could not complete sign-in. Please try again.',
+  success: 'We could not start your session. Allow cookies and try again.',
+};
+
+function ProviderButtons({ disabled }) {
+  const [providers, setProviders] = useState([]);
+  useEffect(() => {
+    let active = true;
+    authApi.providers().then((items) => {
+      if (active && Array.isArray(items)) setProviders(items);
+    }).catch(() => {}); // Password login still works when discovery is unavailable.
+    return () => { active = false; };
+  }, []);
+  if (!providers.length) return null;
+  return (
+    <div className="mb-4 space-y-2.5">
+      {providers.map(({ id, name, start }) => (
+        <button
+          key={id}
+          type="button"
+          disabled={disabled}
+          className="relative flex h-11 w-full items-center justify-center rounded-full border border-border-default text-[14px] font-semibold text-text-strong transition-colors hover:bg-bg-hover disabled:opacity-60"
+          onClick={() => window.location.assign(start)}
+        >
+          <span className="absolute left-5 flex h-5 w-5 items-center justify-center" aria-hidden="true">
+            {id === 'google' && <span className="text-[21px] font-bold text-[#4285f4]">G</span>}
+            {id === 'apple' && <Apple size={19} fill="currentColor" />}
+            {id === 'github' && <Github size={19} />}
+          </span>
+          Continue with {name}
+        </button>
+      ))}
+      <div className="flex items-center gap-3 pt-1 text-[12px] text-text-weak">
+        <span className="h-px flex-1 bg-border-weak" />or<span className="h-px flex-1 bg-border-weak" />
+      </div>
+    </div>
+  );
+}
+
 export function AuthForm({ mode = 'login', onModeChange, onSuccess }) {
-  const { login, register } = useAuth();
+  const { login, register, loading } = useAuth();
+  const { pathname, search } = useLocation();
+  const outcome = pathname === '/login' && new URLSearchParams(search).get('oauth');
+  const oauthError = Object.hasOwn(oauthMessages, outcome) ? oauthMessages[outcome] : '';
   const { toast } = useToast();
 
   const isSignup = mode === 'signup';
@@ -88,7 +137,7 @@ export function AuthForm({ mode = 'login', onModeChange, onSuccess }) {
         </p>
       </div>
 
-      {error && (
+      {(error || (!loading && oauthError)) && (
         <div
           role="alert"
           style={{
@@ -98,10 +147,11 @@ export function AuthForm({ mode = 'login', onModeChange, onSuccess }) {
           }}
           className="mb-4 rounded-2xl border px-4 py-3 text-[13px] font-medium"
         >
-          {error}
+          {error || oauthError}
         </div>
       )}
 
+      <ProviderButtons disabled={submitting || loading} />
       <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
         {isSignup ? (
           <>

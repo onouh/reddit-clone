@@ -27,9 +27,15 @@ const userSchema = new mongoose.Schema(
       maxlength: 254,
       index: true,
     },
+    oauthId: {
+      type: String,
+      select: false,
+      unique: true,
+      sparse: true,
+    },
     passwordHash: {
       type: String,
-      required: true,
+      required() { return this.isNew && !this.oauthId; },
       select: false,
     },
     displayName: {
@@ -73,6 +79,7 @@ const userSchema = new mongoose.Schema(
     toJSON: {
       transform: (doc, ret) => {
         ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.oauthId;
         delete ret.passwordHash;
         delete ret.refreshTokenVersion;
         delete ret.__v;
@@ -82,6 +89,7 @@ const userSchema = new mongoose.Schema(
     toObject: {
       transform: (doc, ret) => {
         ret.id = ret._id ? ret._id.toString() : undefined;
+        delete ret.oauthId;
         delete ret.passwordHash;
         delete ret.refreshTokenVersion;
         delete ret.__v;

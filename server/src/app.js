@@ -87,27 +87,33 @@ function createApp() {
     })
   );
 
-  app.use(
-    cors({
-      origin: (origin, callback) => {
-        // Allow same-origin, server-to-server, curl, and Postman requests without an Origin header
-        if (!origin) {
-          return callback(null, true);
-        }
-        const normalized = origin.replace(/\/+$/, '');
-        if (allowedOrigins.includes(normalized)) {
-          return callback(null, true);
-        }
-        return callback(new Error('CORS origin not allowed'));
-      },
-      credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
-    })
-  );
+  const corsMiddleware = cors({
+    origin: (origin, callback) => {
+      // Allow same-origin, server-to-server, curl, and Postman requests without an Origin header
+      if (!origin) {
+        return callback(null, true);
+      }
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new Error('CORS origin not allowed'));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
+  app.use((req, res, next) => {
+    // Apple returns via an HTML form. Only this route accepts the cross-site POST.
+    if (req.method === 'POST' && req.path === '/api/auth/oauth/apple/callback' &&
+        req.get('origin') === 'https://appleid.apple.com') return next();
+    return corsMiddleware(req, res, next);
+  });
 
   if (!env.isTest) {
-    app.use(morgan(env.isProduction ? 'combined' : 'dev'));
+    app.use(morgan(env.isProduction ? 'combined' : 'dev', {
+      skip: (req) => /^\/api\/auth\/oauth\//i.test(req.originalUrl),
+    }));
   }
 
   app.use(cookieParser());
@@ -131,6 +137,7 @@ function createApp() {
       max: 30,
       message: 'Too many AI summary requests. Please try again shortly.',
     });
+    app.use('/api/auth/oauth', authLimiter);
     app.use('/api/auth/login', authLimiter);
     app.use('/api/auth/register', authLimiter);
     app.use('/api/auth/refresh', refreshLimiter);

@@ -210,7 +210,9 @@ export function AuthProvider({ children }) {
   // Hydrate strictly from HttpOnly refresh cookie within the same tab session (zero localStorage JWT)
   const hydrateSession = useCallback(async () => {
     const version = sessionVersionRef.current;
-    if (!hasTabSession()) {
+    const oauthReturn = window.location.pathname === '/login' &&
+      new URLSearchParams(window.location.search).get('oauth') === 'success';
+    if (!hasTabSession() && !oauthReturn) {
       authApi.logout().catch(() => {});
       if (version === sessionVersionRef.current) {
         clearSession();
@@ -224,6 +226,7 @@ export function AuthProvider({ children }) {
       const nextToken = data?.token || null;
       const nextUser = data?.user || null;
       if (nextToken && nextUser) {
+        if (oauthReturn) markTabSession();
         setAccessToken(nextToken);
         setToken(nextToken);
         setUser(nextUser);

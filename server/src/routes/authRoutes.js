@@ -3,8 +3,14 @@ const { body } = require('express-validator');
 const { register, login, refresh, logout, me } = require('../controllers/authController');
 const { requireAuth } = require('../middleware/auth');
 const validate = require('../middleware/validate');
+const oauth = require('../controllers/oauthController');
 
 const router = express.Router();
+
+router.get('/oauth/providers', oauth.list);
+router.get('/oauth/:provider', oauth.start);
+router.get('/oauth/:provider/callback', oauth.callback);
+router.post('/oauth/:provider/callback', oauth.callback);
 
 router.post(
   '/register',

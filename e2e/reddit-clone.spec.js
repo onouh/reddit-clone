@@ -375,3 +375,28 @@ test('Community votes survive overlapping clicks and another voter changing the 
   await expect(button('Remove downvote')).toBeVisible();
   await expect(score).toHaveText('-2');
 });
+
+test('OAuth buttons, provider errors, and refresh-cookie handoff survive navigation', async ({ page }) => {
+  const providers = ['Google', 'Apple', 'GitHub'].map((name) => ({
+    id: name.toLowerCase(), name, start: '/api/auth/oauth/' + name.toLowerCase(),
+  }));
+  await page.route('**/api/auth/oauth/providers', (route) => route.fulfill({ json: { providers } }));
+  await page.route('**/api/auth/oauth/google', (route) =>
+    route.fulfill({ status: 303, headers: { location: '/login?oauth=cancelled' } }));
+  await page.goto('/register');
+  for (const provider of providers) {
+    await expect(page.getByRole('button', { name: 'Continue with ' + provider.name })).toBeEnabled();
+  }
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await expect(page.getByRole('alert')).toContainText('Sign-in was cancelled');
+  await expect(page.getByPlaceholder('Email or username *')).toBeVisible();
+
+  // Simulate a successful provider callback with the same HttpOnly cookie used by registration.
+  await registerViaApi(page.request, uniqueTag('oauth'));
+  await page.goto('/login?oauth=success');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Open user menu' })).toBeVisible();
+  await expectNoLocalStorageToken(page);
+});

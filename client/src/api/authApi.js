@@ -1,6 +1,11 @@
 import apiClient, { performSingleFlightRefresh } from './client.js';
 
 export const authApi = {
+  async providers() {
+    const { data } = await apiClient.get('/auth/oauth/providers');
+    return data.providers;
+  },
+
   async register({ username, email, password, displayName }) {
     const payload = { username, email, password };
     if (displayName !== undefined) payload.displayName = displayName;

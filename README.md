@@ -27,6 +27,8 @@ Copy-Item .env.example .env
 ```
 Key variables (see [`.env.example`](./.env.example)): `MONGODB_URI`, `JWT_SECRET` (≥32 chars in prod), `JWT_REFRESH_SECRET` (≥32 chars in prod), `CLIENT_URL`, optional `AI_PROVIDER` (`gemini`|`openai`), `GEMINI_API_KEY`, `OPENAI_API_KEY`, `CROSS_SITE_COOKIES`.
 
+See [OAuth setup](docs/oauth.md) to enable Google, Apple, or GitHub on the login and signup forms.
+
 ### 2. Optional Local MongoDB Replica Set
 ```powershell
 docker compose up -d
