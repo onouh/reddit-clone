@@ -5,6 +5,36 @@ const YAML = require('yamljs');
 
 const OPENAPI_PATH = path.resolve(__dirname, '../../docs/openapi.yaml');
 
+// Explicit require.resolve calls let serverless bundlers (e.g. Vercel NFT)
+// trace and include Swagger UI's static assets instead of dropping them.
+const SWAGGER_ASSETS = [
+  {
+    route: '/swagger-ui.css',
+    file: require.resolve('swagger-ui-dist/swagger-ui.css'),
+    contentType: 'text/css; charset=utf-8',
+  },
+  {
+    route: '/swagger-ui-bundle.js',
+    file: require.resolve('swagger-ui-dist/swagger-ui-bundle.js'),
+    contentType: 'application/javascript; charset=utf-8',
+  },
+  {
+    route: '/swagger-ui-standalone-preset.js',
+    file: require.resolve('swagger-ui-dist/swagger-ui-standalone-preset.js'),
+    contentType: 'application/javascript; charset=utf-8',
+  },
+  {
+    route: '/favicon-32x32.png',
+    file: require.resolve('swagger-ui-dist/favicon-32x32.png'),
+    contentType: 'image/png',
+  },
+  {
+    route: '/favicon-16x16.png',
+    file: require.resolve('swagger-ui-dist/favicon-16x16.png'),
+    contentType: 'image/png',
+  },
+];
+
 function loadOpenApiSpec() {
   if (!fs.existsSync(OPENAPI_PATH)) {
     return null;
@@ -33,6 +63,21 @@ function setupSwagger(app) {
 
   const initialSpec = loadOpenApiSpec();
   if (initialSpec) {
+    // Ensure relative asset URLs (./swagger-ui.css, etc.) resolve under /api-docs/
+    app.get('/api-docs', (req, res, next) => {
+      if (req.originalUrl.split('?')[0] === '/api-docs') {
+        return res.redirect(301, '/api-docs/');
+      }
+      return next();
+    });
+
+    for (const asset of SWAGGER_ASSETS) {
+      app.get(`/api-docs${asset.route}`, (_req, res) => {
+        res.setHeader('Content-Type', asset.contentType);
+        res.sendFile(asset.file);
+      });
+    }
+
     app.use(
       '/api-docs',
       swaggerUi.serve,
